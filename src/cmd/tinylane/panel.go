@@ -267,7 +267,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path == "/session" {
-		jok(w, map[string]any{"authed": p.authed(r), "has_password": true, "auth": "root", "version": tlVersion})
+		jok(w, map[string]any{"authed": p.authed(r), "has_password": true, "auth": "root", "version": tlVersion, "core_version": compiledCoreVer()})
 		return
 	}
 	if !p.authed(r) {
@@ -1608,7 +1608,7 @@ func (p *Panel) state() map[string]any {
 		rules = []Rule{}
 	}
 	st := map[string]any{
-		"version": tlVersion, "enabled": c.Enabled, "mode": mode, "fallback": d.fallback.Load(), "core_up": d.coreUp.Load(),
+		"version": tlVersion, "core_version": compiledCoreVer(), "enabled": c.Enabled, "mode": mode, "fallback": d.fallback.Load(), "core_up": d.coreUp.Load(),
 		"core_restarts": d.coreRestarts.Load(),
 		"main_group":    c.MainGroup, "groups": gv, "nodes": nv, "rules": rules,
 		"guest": c.Guest, "devices": c.Devices, "subs": subs, "rulesets": rs, "builtin_rulesets": brs,

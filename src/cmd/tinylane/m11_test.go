@@ -712,6 +712,10 @@ func TestM11Revert(t *testing.T) {
 func TestM11CheckIntervalAndETag(t *testing.T) {
 	var hits, notMod int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "sing-box") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		hits++
 		if r.Header.Get("If-None-Match") == `"rel-etag-1"` {
 			notMod++
@@ -923,5 +927,104 @@ func TestM11RollingPrereleaseAlphaAndChannelIsolation(t *testing.T) {
 	rDone := relFromGH(doneUpload, arch)
 	if rDone.Ver != "0.6.0-alpha.42" || rDone.SumsURL != "http://example.invalid/sums-0.6.0-alpha.42" || rDone.SigURL != "http://example.invalid/sig-0.6.0-alpha.42" {
 		t.Fatalf("新签名落盘后应原子切至 0.6.0-alpha.42：%+v", rDone)
+	}
+}
+
+func TestM11CoreVersionAndUpstreamCheck(t *testing.T) {
+	// 1. 从不同风格的 Release 说明中提取 sing-box 内核版本
+	cases := []struct {
+		body string
+		want string
+	}{
+		{"- **版本**：`v0.7.0-alpha.45`（sing-box `v1.14.11`）\n- 修复若干问题", "1.14.11"},
+		{"- **版本**：`v0.7.1` · 内置内核 `sing-box v1.14.12`\n- 旧记录：sing-box v1.14.4 → v1.14.11", "1.14.12"},
+		{"### 变更\n- 内核升级：sing-box v1.14.4 → v1.14.11", "1.14.11"},
+		{"- 内置 sing-box 1.15.0 内核", "1.15.0"},
+		{"只有界面优化，没提内核", ""},
+	}
+	for _, tc := range cases {
+		if got := parseCoreVerFromNotes(tc.body); got != tc.want {
+			t.Errorf("parseCoreVerFromNotes(%q)=%q want %q", tc.body, got, tc.want)
+		}
+	}
+
+	// 2. 上游 sing-box 检测 + ETag 304 + bundle_ver 识别
+	var coreHits, coreNotMod int
+	coreVerOnSrv := "1.14.12"
+	tlVerOnSrv := "0.7.0"
+	tlBodyOnSrv := "- **版本**：`v0.7.0` · 内置内核 `sing-box v1.14.11`"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/SagerNet/sing-box/releases/latest":
+			coreHits++
+			if r.Header.Get("If-None-Match") == `"core-etag-1"` {
+				coreNotMod++
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"core-etag-1"`)
+			json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":     "v" + coreVerOnSrv,
+				"name":         "sing-box " + coreVerOnSrv,
+				"body":         "### Fixes\n- Fix QUIC stream reset",
+				"published_at": "2026-12-27T00:00:00Z",
+				"html_url":     "https://github.com/SagerNet/sing-box/releases/tag/v" + coreVerOnSrv,
+			})
+		case "/repos/sprigly/tinylane/releases/latest":
+			json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v" + tlVerOnSrv,
+				"body":     tlBodyOnSrv,
+				"assets": []map[string]any{
+					{"name": "tinylane-" + tlVerOnSrv + "-linux-" + runtime.GOARCH + ".gz", "size": 1024, "browser_download_url": "http://example.invalid/gz"},
+					{"name": "SHA256SUMS-" + runtime.GOARCH + ".txt", "size": 64, "browser_download_url": "http://example.invalid/sums"},
+					{"name": "SHA256SUMS-" + runtime.GOARCH + ".txt.sig", "size": 88, "browser_download_url": "http://example.invalid/sig"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	e := newFakeEnv(t, "0.7.0")
+	u := e.updater("0.7.0", okFns())
+	u.api = srv.URL
+	u.coreVer = "1.14.11"
+
+	// 场景 A：TinyLane 已是最新，但上游 sing-box 有新版 1.14.12（待适配）
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := u.Status()
+	cm, _ := st["core"].(map[string]any)
+	if cm == nil || cm["cur"] != "1.14.11" || cm["newer"] != true {
+		t.Fatalf("应识别上游 sing-box 新版本：%+v", cm)
+	}
+	if _, hasBundle := cm["bundle_ver"]; hasBundle {
+		t.Fatalf("TinyLane 无新版本时不应有 bundle_ver：%+v", cm)
+	}
+	cl, _ := cm["latest"].(*coreInfo)
+	if cl == nil || cl.Ver != "1.14.12" || !strings.Contains(cl.Notes, "QUIC") {
+		t.Fatalf("上游 coreInfo 异常：%+v", cl)
+	}
+
+	// 第二次检查应命中上游 304 ETag 缓存
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if coreHits != 2 || coreNotMod != 1 {
+		t.Fatalf("上游内核检查应命中 304：hits=%d notMod=%d", coreHits, coreNotMod)
+	}
+
+	// 场景 B：TinyLane 发布 v0.7.1 并内置 sing-box v1.14.12 → Status 返回 bundle_ver="1.14.12"
+	tlVerOnSrv = "0.7.1"
+	tlBodyOnSrv = "- **版本**：`v0.7.1` · 内置内核 `sing-box v1.14.12`\n- 升级内置内核"
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st2 := u.Status()
+	cm2, _ := st2["core"].(map[string]any)
+	if cm2 == nil || cm2["bundle_ver"] != "1.14.12" {
+		t.Fatalf("TinyLane 新版含新内核时应返回 bundle_ver=1.14.12：%+v", cm2)
 	}
 }

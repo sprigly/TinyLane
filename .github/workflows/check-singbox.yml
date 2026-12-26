@@ -1,0 +1,117 @@
+name: check-singbox
+
+# 每日巡检上游 SagerNet/sing-box 最新正式版：
+#   - 同次版本小更新（如 1.14.11 → 1.14.12）：自动在 develop 上创建升级 PR，触发完整多架构编译与 Go 单测验证
+#   - 跨次版本/大版本更新（如 1.14.x → 1.15.0）：创建/更新追踪 Issue，提醒人工检查配置 Schema 变更后再适配
+
+on:
+  schedule:
+    - cron: '30 1 * * *' # 每天北京时间 09:30 检查一次
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: check-singbox
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: 检查上游 sing-box 新版本并提 PR / Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          def run(cmd, check=True, capture=True):
+              return subprocess.run(cmd, check=check, text=True, capture_output=capture)
+
+          cur = open("SINGBOX_VERSION", encoding="utf-8").read().strip().lstrip("v")
+          m_cur = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', cur)
+          if not m_cur:
+              print(f"::error::SINGBOX_VERSION 格式无效: {cur!r}")
+              sys.exit(1)
+          cur_t = tuple(int(x) for x in m_cur.groups())
+
+          rel = json.loads(run(["gh", "api", "repos/SagerNet/sing-box/releases/latest"]).stdout)
+          tag = (rel.get("tag_name") or "").strip()
+          latest = tag.lstrip("v")
+          m_new = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', latest)
+          if not m_new or rel.get("prerelease") or rel.get("draft"):
+              print(f"跳过非正式版 Tag: {tag!r}")
+              sys.exit(0)
+          new_t = tuple(int(x) for x in m_new.groups())
+
+          print(f"当前内置: v{cur} | 上游最新正式版: v{latest}")
+          if new_t <= cur_t:
+              print("内置 sing-box 已是最新，无需更新。")
+              sys.exit(0)
+
+          url = rel.get("html_url") or f"https://github.com/SagerNet/sing-box/releases/tag/{tag}"
+          notes = (rel.get("body") or "").strip()
+          if len(notes) > 3500:
+              notes = notes[:3500] + "\n…"
+
+          def upsert_issue(title, body):
+              existing = json.loads(run(["gh", "issue", "list", "--state", "open", "--search", f'"{title}" in:title', "--json", "number,title"]).stdout)
+              for it in existing:
+                  if it.get("title") == title:
+                      print(f"追踪 Issue #{it['number']} 已存在，跳过重复创建。")
+                      return
+              run(["gh", "issue", "create", "--title", title, "--body", body], capture=False)
+
+          same_minor = (new_t[0] == cur_t[0] and new_t[1] == cur_t[1])
+          if not same_minor:
+              title = f"上游内核 sing-box v{latest} 已发布（跨次版本，需人工适配）"
+              body = (
+                  f"检测到上游 `SagerNet/sing-box` 发布了新的次版本/大版本：**v{latest}**（当前内置 `v{cur}`）。\n\n"
+                  f"- 上游发布页：{url}\n"
+                  f"- 因涉及次版本变更，配置 Schema 或导出符号可能存在破坏性改动，请先人工审查再修改 `SINGBOX_VERSION`。\n\n"
+                  f"### 上游更新说明\n\n{notes}\n"
+              )
+              upsert_issue(title, body)
+              sys.exit(0)
+
+          branch = f"chore/singbox-v{latest}"
+          pr_title = f"chore(core): upgrade sing-box to v{latest}"
+          pr_body = (
+              f"自动检测到上游 `SagerNet/sing-box` 同系列修复版本：**v{cur} → v{latest}**。\n\n"
+              f"- 上游发布页：{url}\n"
+              f"- 本 PR 仅更新 `SINGBOX_VERSION`，合并前请确认下方 `ci` 多架构编译（arm64 / amd64 / arm）与全套 Go 单元测试全部通过。\n"
+              f"- 合并至 `develop` 后将自动签名发布至 `Prerelease-Alpha` 供路由器真机验证。\n\n"
+              f"### 上游更新说明\n\n{notes}\n"
+          )
+
+          run(["git", "config", "user.name", "github-actions[bot]"])
+          run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
+          run(["git", "checkout", "-B", branch])
+          with open("SINGBOX_VERSION", "w", encoding="utf-8") as f:
+              f.write(latest + "\n")
+          run(["git", "add", "SINGBOX_VERSION"])
+          if run(["git", "diff", "--cached", "--quiet"], check=False).returncode != 0:
+              run(["git", "commit", "-m", pr_title])
+              run(["git", "push", "-f", "origin", branch])
+
+          prs = json.loads(run(["gh", "pr", "list", "--head", branch, "--base", "develop", "--state", "open", "--json", "number,url"]).stdout)
+          if prs:
+              print(f"升级 PR 已存在：#{prs[0]['number']} {prs[0]['url']}")
+              sys.exit(0)
+
+          res = run(["gh", "pr", "create", "--base", "develop", "--head", branch, "--title", pr_title, "--body", pr_body], check=False)
+          if res.returncode == 0:
+              print(res.stdout.strip())
+          else:
+              print(f"::warning::自动创建 PR 失败（可能仓库未允许 Actions 创建 PR），改建追踪 Issue: {res.stderr.strip()}")
+              upsert_issue(f"上游内核 sing-box v{latest} 可升级（已推送分支 {branch}）", pr_body)
+          PY

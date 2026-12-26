@@ -51,14 +51,17 @@ jobs:
                 ;;
             esac
           fi
+          SB_VER=$(tr -d ' \r\n' < SINGBOX_VERSION)
+          [ -n "$SB_VER" ] || { echo "::error::无法从 SINGBOX_VERSION 读取 sing-box 版本号"; exit 1; }
           {
             echo "BASE_VER=$BASE_VER"
             echo "BUILD_VER=$BUILD_VER"
             echo "TL_VERSION=$TL_VERSION"
+            echo "SB_VER=$SB_VER"
             echo "SHORT_SHA=$SHORT_SHA"
             echo "ARCHES=arm64 amd64 arm"
           } >> "$GITHUB_ENV"
-          echo "BASE_VER=$BASE_VER BUILD_VER=$BUILD_VER TL_VERSION=${TL_VERSION:-<reproducible>} SHA=$SHORT_SHA RUN=#$GITHUB_RUN_NUMBER"
+          echo "BASE_VER=$BASE_VER BUILD_VER=$BUILD_VER SB_VER=$SB_VER TL_VERSION=${TL_VERSION:-<reproducible>} SHA=$SHORT_SHA RUN=#$GITHUB_RUN_NUMBER"
 
       - name: 前端语法与打包检查
         run: |
@@ -76,8 +79,8 @@ jobs:
           check-latest: false
           cache: false
 
-      - name: 获取 sing-box v1.14.11 源码
-        run: git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+      - name: 获取 sing-box 源码
+        run: git clone --depth 1 --branch "v${SB_VER}" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
 
       - name: 交叉编译多架构独立安装包（linux/arm64, amd64, arm）
         env:
@@ -93,8 +96,8 @@ jobs:
             (cd "$RUNNER_TEMP/dist" && sha256sum "tinylane-${BUILD_VER}-linux-${ARCH}" "tinylane-${BUILD_VER}-linux-${ARCH}.gz" > "SHA256SUMS-${ARCH}.txt")
             cat "$RUNNER_TEMP/dist/SHA256SUMS-${ARCH}.txt"
           done
-          printf 'project=tinylane\nversion=%s\nbase_version=%s\nbuild_number=%s\nrun_id=%s\ncommit=%s\nref=%s\narches=%s\nsing_box=v1.14.11\nbuilt_at=%s\n' \
-            "$BUILD_VER" "$BASE_VER" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF" "$ARCHES" "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')" \
+          printf 'project=tinylane\nversion=%s\nbase_version=%s\nbuild_number=%s\nrun_id=%s\ncommit=%s\nref=%s\narches=%s\nsing_box=v%s\nbuilt_at=%s\n' \
+            "$BUILD_VER" "$BASE_VER" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF" "$ARCHES" "$SB_VER" "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')" \
             > "$RUNNER_TEMP/dist/BUILD_INFO.txt"
           ls -lh "$RUNNER_TEMP/dist"
           cat "$RUNNER_TEMP/dist/BUILD_INFO.txt"
@@ -191,14 +194,14 @@ jobs:
             COMMITS=$(git log --no-merges --pretty=format:'- `%h` %s' -n 10)
           fi
           BUILT_AT=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')
-          python3 - "$BUILD_VER" "$GITHUB_RUN_NUMBER" "$SHORT_SHA" "$BUILT_AT" "$SIGN_STATUS" "$LAST_STABLE" "$COMMITS" > "$RUNNER_TEMP/alpha-notes.md" <<'PY'
+          python3 - "$BUILD_VER" "$GITHUB_RUN_NUMBER" "$SHORT_SHA" "$BUILT_AT" "$SIGN_STATUS" "$LAST_STABLE" "$COMMITS" "$SB_VER" > "$RUNNER_TEMP/alpha-notes.md" <<'PY'
           import sys
-          ver, run_no, sha, built_at, sign_st, last_stable, commits = sys.argv[1:8]
+          ver, run_no, sha, built_at, sign_st, last_stable, commits, sb_ver = sys.argv[1:9]
           hdr = f"（自 {last_stable} 起）" if last_stable else ""
           body = commits.strip() or "- 无新提交"
           print(f"""> **滚动开发测试通道（Prerelease-Alpha）**：本入口始终只展示 `develop` 分支最新一次自动构建（`linux/arm64` · `amd64` · `arm`），不面向稳定版用户推送。
 
-          - **版本**：`v{ver}`（sing-box `v1.14.11`）
+          - **版本**：`v{ver}` · 内置内核 `sing-box v{sb_ver}`
           - **构建编号**：`#{run_no}`
           - **提交**：`{sha}`（`develop`）
           - **构建时间**：{built_at}
@@ -281,16 +284,16 @@ jobs:
           done
           rm -f "$RUNNER_TEMP/beta.key"
 
-          python3 - "$BUILD_VER" "$GITHUB_RUN_NUMBER" "$SHORT_SHA" > "$RUNNER_TEMP/pre-notes.md" <<'PY'
+          python3 - "$BUILD_VER" "$GITHUB_RUN_NUMBER" "$SHORT_SHA" "$SB_VER" > "$RUNNER_TEMP/pre-notes.md" <<'PY'
           import sys, re
-          ver, run_no, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          ver, run_no, sha, sb_ver = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
           base = ver.split("-", 1)[0]
           txt = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf'^##\s+v?{re.escape(ver)}(?:\s|$|（|—)[^\n]*\n(.*?)(?=\n##\s|\Z)', txt, re.M | re.S)
           if not m:
               m = re.search(rf'^##\s+v?{re.escape(base)}(?:\s|$|（|—)[^\n]*\n(.*?)(?=\n##\s|\Z)', txt, re.M | re.S)
           body = m.group(1).strip() if m else f"### 更新内容\n\n- 预发布测试版 `v{ver}`（构建 #{run_no} · `{sha}`）"
-          print(f"> **预发布测试版（`v{ver}`）** · 构建 `#{run_no}` · 提交 `{sha}` · 多架构 `arm64 / amd64 / arm` · 仅推送给开启「接收测试版」的设备。\n\n{body}")
+          print(f"> **预发布测试版（`v{ver}`）** · 内置内核 `sing-box v{sb_ver}` · 构建 `#{run_no}` · 提交 `{sha}` · 多架构 `arm64 / amd64 / arm` · 仅推送给开启「接收测试版」的设备。\n\n{body}")
           PY
           gh release create "$TAG" "$RUNNER_TEMP"/pre-dist/* \
             --prerelease --title "TinyLane ${BUILD_VER}" \
@@ -353,14 +356,16 @@ jobs:
                "$RUNNER_TEMP/main-dist/"
           done
 
-          python3 - "$VER" > "$RUNNER_TEMP/release-notes.md" <<'PY'
+          python3 - "$VER" "$SB_VER" > "$RUNNER_TEMP/release-notes.md" <<'PY'
           import sys, re
-          ver = sys.argv[1]
+          ver, sb_ver = sys.argv[1], sys.argv[2]
           txt = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf'^##\s+v?{re.escape(ver)}(?:\s|$|（|—)[^\n]*\n(.*?)(?=\n##\s|\Z)', txt, re.M | re.S)
           body = m.group(1).strip() if m else ""
           if not body:
               body = f"### 更新内容\n\n- 正式版发布（v{ver}）"
+          if not re.search(r'sing-box[^\n\r\d]{0,16}v?\d+\.\d+\.\d+', body, re.I):
+              body = f"> 内置内核：`sing-box v{sb_ver}`\n\n" + body
           print(body)
           PY
           gh release create "$TAG" "$RUNNER_TEMP"/main-dist/* \

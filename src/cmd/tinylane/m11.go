@@ -40,6 +40,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	C "github.com/sagernet/sing-box/constant"
 )
 
 //go:embed tinylane-update.sh
@@ -440,19 +442,58 @@ func (m kvFile) i64(k string) int64 { n, _ := strconv.ParseInt(m[k], 10, 64); re
 // ---------------- GitHub Release ----------------
 
 type relInfo struct {
-	Tag       string `json:"tag"`
-	Ver       string `json:"ver"`
-	Name      string `json:"name"`
-	Notes     string `json:"notes"`
-	Published string `json:"published"`
-	URL       string `json:"url"`
-	GzURL     string `json:"gz_url"`
-	SumsURL   string `json:"sums_url"`
-	SigURL    string `json:"sig_url"`
+	Tag        string `json:"tag"`
+	Ver        string `json:"ver"`
+	Name       string `json:"name"`
+	Notes      string `json:"notes"`
+	Published  string `json:"published"`
+	URL        string `json:"url"`
+	GzURL      string `json:"gz_url"`
+	SumsURL    string `json:"sums_url"`
+	SigURL     string `json:"sig_url"`
 	GzSize     int64  `json:"gz_size"`
 	RawSize    int64  `json:"raw_size"`
+	CoreVer    string `json:"core_ver,omitempty"`   // 该版本内置的 sing-box 版本（从发布说明提取）
 	Prerelease bool   `json:"prerelease,omitempty"` // 是否测试版（Pre-release）
 	Missing    string `json:"missing,omitempty"`    // 缺少的构件（不能自动更新）
+}
+
+type coreInfo struct {
+	Tag       string `json:"tag"`
+	Ver       string `json:"ver"`
+	Published string `json:"published,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+}
+
+var (
+	coreUpgradeRe = regexp.MustCompile(`(?i)sing-box[^\n\r\d]{0,16}v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\s*(?:→|->|=>|to)\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)`)
+	coreVerRe     = regexp.MustCompile(`(?i)sing-box[^\n\r\d]{0,16}v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)`)
+)
+
+func compiledCoreVer() string {
+	v := strings.TrimPrefix(strings.TrimSpace(C.Version), "v")
+	if v == "" {
+		return "unknown"
+	}
+	return v
+}
+
+// parseCoreVerFromNotes：从 TinyLane Release 正文按行提取内置 sing-box 版本，优先识别升级箭头目标版本。
+func parseCoreVerFromNotes(body string) string {
+	for _, ln := range strings.Split(body, "\n") {
+		if m := coreUpgradeRe.FindStringSubmatch(ln); m != nil {
+			if _, ok := parseVer(m[1]); ok {
+				return m[1]
+			}
+		}
+		if m := coreVerRe.FindStringSubmatch(ln); m != nil {
+			if _, ok := parseVer(m[1]); ok {
+				return m[1]
+			}
+		}
+	}
+	return ""
 }
 
 type ghRelease struct {
@@ -525,6 +566,7 @@ func relFromGH(g ghRelease, arch string) relInfo {
 		notes = append(notes[:updNotesMax], []rune("…")...)
 	}
 	r.Notes = string(notes)
+	r.CoreVer = parseCoreVerFromNotes(g.Body)
 	base := "tinylane-" + ver + "-linux-" + arch
 	verSums := "SHA256SUMS-" + ver + "-" + arch + ".txt"
 	verSig := verSums + ".sig"
@@ -571,17 +613,21 @@ func relFromGH(g ghRelease, arch string) relInfo {
 // ---------------- 更新器 ----------------
 
 type updState struct {
-	LastCheck int64    `json:"last_check"`
-	CheckErr  string   `json:"check_err,omitempty"`
-	Latest    *relInfo `json:"latest,omitempty"`
-	Skip      string   `json:"skip,omitempty"`
-	Seen      string   `json:"seen,omitempty"`
-	Sched     string   `json:"scheduled,omitempty"` // 「今晚 4:00 更新」的版本
-	SchedAt   int64    `json:"scheduled_at,omitempty"`
-	AutoDay   string   `json:"auto_day,omitempty"` // 当天已经尝试过自动更新（CST 日期）
-	Acked     int64    `json:"acked,omitempty"`    // 已看过的结果时间
-	ETag      string   `json:"etag,omitempty"`     // GitHub Releases ETag（304 不消耗限流额度）
-	ETagBeta  bool     `json:"etag_beta,omitempty"`
+	LastCheck    int64     `json:"last_check"`
+	CheckErr     string    `json:"check_err,omitempty"`
+	Latest       *relInfo  `json:"latest,omitempty"`
+	Skip         string    `json:"skip,omitempty"`
+	Seen         string    `json:"seen,omitempty"`
+	Sched        string    `json:"scheduled,omitempty"` // 「今晚 4:00 更新」的版本
+	SchedAt      int64     `json:"scheduled_at,omitempty"`
+	AutoDay      string    `json:"auto_day,omitempty"` // 当天已经尝试过自动更新（CST 日期）
+	Acked        int64     `json:"acked,omitempty"`    // 已看过的结果时间
+	ETag         string    `json:"etag,omitempty"`     // GitHub Releases ETag（304 不消耗限流额度）
+	ETagBeta     bool      `json:"etag_beta,omitempty"`
+	CoreLatest   *coreInfo `json:"core_latest,omitempty"`
+	CoreCheck    int64     `json:"core_check,omitempty"`
+	CoreCheckErr string    `json:"core_check_err,omitempty"`
+	CoreETag     string    `json:"core_etag,omitempty"`
 }
 
 type updJob struct {
@@ -615,6 +661,7 @@ type Updater struct {
 	api            string
 	webURL         string
 	repo           string
+	coreRepo       string
 	arch           string
 	init           string
 	cfgP           string
@@ -643,6 +690,7 @@ type Updater struct {
 	fns       checkFns
 	proxy     func() string
 	ver       string
+	coreVer   string
 	pollEvery time.Duration
 	checkS    int // 自检时长（秒）
 	graceS    int
@@ -659,12 +707,13 @@ func newUpdater(d *Daemon) *Updater {
 	u := &Updater{d: d,
 		root:    envOr("TINYLANE_UPD_ROOT", "/"),
 		api:     strings.TrimRight(envOr("TINYLANE_UPD_API", "https://api.github.com"), "/"),
-		webURL:  strings.TrimRight(envOr("TINYLANE_UPD_WEB", "https://github.com"), "/"),
-		repo:    envOr("TINYLANE_UPD_REPO", "sprigly/tinylane"),
-		arch:    runtime.GOARCH,
-		cnURL:   envOr("TINYLANE_UPD_CHECK_CN", "https://www.baidu.com/"),
-		intlURL: envOr("TINYLANE_UPD_CHECK_INTL", "http://www.gstatic.com/generate_204"),
-		ver:     tlVersion, pollEvery: 15 * time.Second, checkS: updCheckS, graceS: updGraceS,
+		webURL:   strings.TrimRight(envOr("TINYLANE_UPD_WEB", "https://github.com"), "/"),
+		repo:     envOr("TINYLANE_UPD_REPO", "sprigly/tinylane"),
+		coreRepo: envOr("TINYLANE_CORE_REPO", "SagerNet/sing-box"),
+		arch:     runtime.GOARCH,
+		cnURL:    envOr("TINYLANE_UPD_CHECK_CN", "https://www.baidu.com/"),
+		intlURL:  envOr("TINYLANE_UPD_CHECK_INTL", "http://www.gstatic.com/generate_204"),
+		ver:      tlVersion, coreVer: compiledCoreVer(), pollEvery: 15 * time.Second, checkS: updCheckS, graceS: updGraceS,
 	}
 	u.init = envOr("TINYLANE_UPD_INIT", u.p("/etc/init.d/tinylane"))
 	if d != nil {
@@ -925,7 +974,69 @@ func (u *Updater) fetchTag(ctx context.Context, ver string) (*relInfo, error) {
 	return nil, err
 }
 
-// Check：立刻查一次（面板按钮 / 按设定频率自动检查，支持 ETag 304 免限流）。
+// fetchCoreLatestCond：查询上游 sing-box 最新正式版（支持 ETag 304 免限流）。
+func (u *Updater) fetchCoreLatestCond(ctx context.Context, ifNoneMatch string) (*coreInfo, string, error) {
+	if u.coreRepo == "" {
+		return nil, "", errNotFound
+	}
+	var g ghRelease
+	etag, err := u.getJSONCond(ctx, "/repos/"+u.coreRepo+"/releases/latest", ifNoneMatch, &g)
+	if errors.Is(err, errNotModified) {
+		return nil, ifNoneMatch, errNotModified
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if g.Draft || g.Prerelease || !isFormalTag(g.Tag) {
+		return nil, "", errNotFound
+	}
+	ver := strings.TrimPrefix(g.Tag, "v")
+	notes := []rune(strings.TrimSpace(g.Body))
+	if len(notes) > updNotesMax {
+		notes = append(notes[:updNotesMax], []rune("…")...)
+	}
+	return &coreInfo{Tag: g.Tag, Ver: ver, Published: g.Published, URL: g.HTML, Notes: string(notes)}, etag, nil
+}
+
+// checkCore：单独检查上游 sing-box 最新正式版（不阻断主更新流程）。
+func (u *Updater) checkCore(ctx context.Context) error {
+	u.mu.Lock()
+	inm := ""
+	if u.st.CoreETag != "" && u.st.CoreLatest != nil {
+		inm = u.st.CoreETag
+	}
+	u.mu.Unlock()
+	c, etag, err := u.fetchCoreLatestCond(ctx, inm)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.st.CoreCheck = u.now().Unix()
+	if errors.Is(err, errNotModified) {
+		u.st.CoreCheckErr = ""
+		u.saveState()
+		return nil
+	}
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			u.st.CoreCheckErr = ""
+			u.saveState()
+			return nil
+		}
+		u.st.CoreCheckErr = "连不上 GitHub：" + updShortErr(err)
+		u.saveState()
+		return errors.New(u.st.CoreCheckErr)
+	}
+	u.st.CoreCheckErr = ""
+	u.st.CoreETag = etag
+	old := u.st.CoreLatest
+	u.st.CoreLatest = c
+	if _, ok := parseVer(u.coreVer); ok && cmpVer(c.Ver, u.coreVer) > 0 && (old == nil || old.Ver != c.Ver) {
+		go u.event("system", "上游 sing-box 发布新版本 v"+c.Ver+"（当前内置 "+u.coreVer+"，待 TinyLane 适配发版）")
+	}
+	u.saveState()
+	return nil
+}
+
+// Check：立刻查一次（面板按钮 / 按设定频率自动检查，支持 ETag 304 免限流），同时检测上游 sing-box 内核版本。
 func (u *Updater) Check(ctx context.Context) error {
 	u.checkMu.Lock()
 	defer u.checkMu.Unlock()
@@ -937,37 +1048,44 @@ func (u *Updater) Check(ctx context.Context) error {
 	}
 	u.mu.Unlock()
 	r, etag, err := u.fetchLatestCond(ctx, inm)
+	var retErr error
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	u.st.LastCheck = u.now().Unix()
-	if errors.Is(err, errNotModified) {
+	switch {
+	case errors.Is(err, errNotModified):
 		u.st.CheckErr = ""
 		u.saveState()
-		return nil
-	}
-	if err != nil {
+	case err != nil:
 		if errors.Is(err, errNotFound) {
 			u.st.CheckErr, u.st.Latest, u.st.ETag = "", nil, ""
 			u.saveState()
-			return nil
-		}
-		u.st.CheckErr = "连不上 GitHub：" + updShortErr(err)
-		u.saveState()
-		return errors.New(u.st.CheckErr)
-	}
-	u.st.CheckErr = ""
-	u.st.ETag, u.st.ETagBeta = etag, beta
-	old := u.st.Latest
-	u.st.Latest = r
-	if cmpVer(r.Ver, u.ver) > 0 && (old == nil || old.Ver != r.Ver) {
-		if r.Prerelease {
-			go u.event("system", "发现新测试版 v"+r.Ver+"（当前 "+u.ver+"）")
 		} else {
-			go u.event("system", "发现新版本 v"+r.Ver+"（当前 "+u.ver+"）")
+			u.st.CheckErr = "连不上 GitHub：" + updShortErr(err)
+			u.saveState()
+			retErr = errors.New(u.st.CheckErr)
 		}
+	default:
+		u.st.CheckErr = ""
+		u.st.ETag, u.st.ETagBeta = etag, beta
+		old := u.st.Latest
+		u.st.Latest = r
+		if cmpVer(r.Ver, u.ver) > 0 && (old == nil || old.Ver != r.Ver) {
+			coreNote := ""
+			if r.CoreVer != "" && cmpVer(r.CoreVer, u.coreVer) > 0 {
+				coreNote = " · 含内核 sing-box " + r.CoreVer
+			}
+			if r.Prerelease {
+				go u.event("system", "发现新测试版 v"+r.Ver+"（当前 "+u.ver+coreNote+"）")
+			} else {
+				go u.event("system", "发现新版本 v"+r.Ver+"（当前 "+u.ver+coreNote+"）")
+			}
+		}
+		u.saveState()
 	}
-	u.saveState()
-	return nil
+	u.mu.Unlock()
+	// 上游 sing-box 内核版本检测（支持 ETag 304；失败不阻断 TinyLane 主更新检查）
+	_ = u.checkCore(ctx)
+	return retErr
 }
 
 func updShortErr(err error) string {
@@ -1113,16 +1231,42 @@ func (u *Updater) Status() map[string]any {
 	}
 	items := append([]trialItem(nil), u.items...)
 	u.mu.Unlock()
-	out := map[string]any{"cur": u.ver, "last_check": st.LastCheck, "check_err": st.CheckErr, "skip": st.Skip, "seen": st.Seen,
+	out := map[string]any{"cur": u.ver, "core_cur": u.coreVer, "last_check": st.LastCheck, "check_err": st.CheckErr, "skip": st.Skip, "seen": st.Seen,
 		"scheduled": st.Sched, "auto": u.autoOn(), "beta": u.betaOn(), "check_hours": u.checkHours(), "job": job}
+	var bundleCore string
 	if r := st.Latest; r != nil && (u.betaOn() || !r.Prerelease) {
 		out["latest"] = r
 		newer := cmpVer(r.Ver, u.ver) > 0
 		out["newer"] = newer
 		if newer {
 			out["space"] = u.space(r)
+			if r.CoreVer != "" {
+				if _, ok := parseVer(u.coreVer); ok && cmpVer(r.CoreVer, u.coreVer) > 0 {
+					bundleCore = r.CoreVer
+				}
+			}
 		}
 	}
+	coreNewer := false
+	if st.CoreLatest != nil {
+		if _, ok := parseVer(u.coreVer); ok && cmpVer(st.CoreLatest.Ver, u.coreVer) > 0 {
+			coreNewer = true
+		}
+	}
+	coreMap := map[string]any{
+		"cur":        u.coreVer,
+		"newer":      coreNewer,
+		"last_check": st.CoreCheck,
+		"check_err":  st.CoreCheckErr,
+		"repo":       u.coreRepo,
+	}
+	if st.CoreLatest != nil {
+		coreMap["latest"] = st.CoreLatest
+	}
+	if bundleCore != "" {
+		coreMap["bundle_ver"] = bundleCore
+	}
+	out["core"] = coreMap
 	if pc := u.prevCopy(); pc != nil {
 		out["prev"] = pc
 	}
@@ -1980,6 +2124,18 @@ func (p *Panel) routesM11() map[string]handler {
 			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 			defer cancel()
 			if err := x.Check(ctx); err != nil {
+				return nil, err
+			}
+			return x.Status(), nil
+		},
+		"POST /update/check-core": func(r *http.Request, _ map[string]json.RawMessage) (any, error) {
+			x, err := u()
+			if err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			defer cancel()
+			if err := x.checkCore(ctx); err != nil {
 				return nil, err
 			}
 			return x.Status(), nil

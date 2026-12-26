@@ -385,7 +385,7 @@ function notifyCard(){const n=S.st.notify||{};return `<div class="card"><h3>告�
 <div class="btns"><button class="btn pri" id="nf_save">保存推送</button><button class="btn" id="nf_test">发送测试</button></div></div>`}
 function gnView(){return `<div class="cols"><div>${guestCard()}</div><div>${notifyCard()}</div></div>`}
 function sysView(){const st=S.st;return `<div class="cols"><div>${updCard()}</div><div><div class="card"><h3>外观与配置备份</h3><div class="set">面板登录<span class="mut sm2" style="text-align:right">与 LuCI 共用 root 密码<br><a href="//${location.hostname}/cgi-bin/luci/admin/system/admin" target="_top" style="color:var(--acc)">在 LuCI 修改密码</a></span></div><div class="set">外观<div class="seg"><button data-th="auto" class="${S.theme=='auto'?'on':''}">自动</button><button data-th="light" class="${S.theme=='light'?'on':''}">暖纸</button><button data-th="dark" class="${S.theme=='dark'?'on':''}">深墨</button></div></div><div class="set">强调色<div class="seg"><button data-ac="blue" class="${S.accent!='teal'?'on':''}">靛蓝</button><button data-ac="teal" class="${S.accent=='teal'?'on':''}">青碧</button></div></div><div class="set">语言<div class="seg"><button data-ln="zh" class="${S.lang!='en'?'on':''}">中文</button><button data-ln="en" class="${S.lang=='en'?'on':''}">English</button></div></div><div class="set">配置备份<div class="trail"><a class="btn" href="/api/export" download>导出</a><button class="btn" data-a="import">导入…</button></div></div><div class="set"><div>配置时光机<div class="mut sm2">自动留存最近 10 份配置快照，支持差异预览与一键回滚</div></div><button class="btn" data-a="snaps">历史快照</button></div><div class="set"><div>聚合订阅下发<div class="mut sm2">${st.sub_share?.enabled?`已开启 · 包含 ${st.sub_share.count||0} 个节点`:'生成局域网订阅链接与二维码'}</div></div><button class="btn" data-a="subshare">设置 / 扫码</button></div><div class="set"><div>脱敏诊断报告<div class="mut sm2">本地生成并自动打码敏感信息，绝不自动上传</div></div><button class="btn" data-a="diagrep">生成报告</button></div><div class="set">高级模式<button class="btn" data-a="raw">原始配置</button></div><div class="set">账号会话<button class="btn dan" data-a="logout">退出登录</button></div></div>
-<div class="card"><h3>系统状态</h3><div class="kv"><div><span>版本</span>${esc(st.version)}</div><div><span>内核内存</span>${fmtB(st.rss.core)}</div><div><span>守护进程</span>${fmtB(st.rss.daemon)}</div><div><span>内核状态</span>${st.core_up?'运行中':'未响应'}</div><div><span>内核重启</span>${st.core_restarts} 次</div><div><span>自保状态</span>${st.fallback?'直连中':'正常'}</div></div></div></div></div>`}
+<div class="card"><h3>系统状态</h3><div class="kv"><div><span>版本</span>${esc(st.version)}</div><div><span>内核版本</span>sing-box ${esc(st.core_version||S.up&&S.up.core_cur||'—')}</div><div><span>内核内存</span>${fmtB(st.rss.core)}</div><div><span>守护进程</span>${fmtB(st.rss.daemon)}</div><div><span>内核状态</span>${st.core_up?'运行中':'未响应'}</div><div><span>内核重启</span>${st.core_restarts} 次</div><div><span>自保状态</span>${st.fallback?'直连中':'正常'}</div></div></div></div></div>`}
 async function loadPinned(force){if(S.pinLoading)return;S.pinLoading=1;try{S.pin=await A('/about/pinned'+(force?'?refresh=1':''));if(force&&!S.pin.err)toast('置顶项目已同步')}catch(e){if(force)toast('✗ 同步失败：'+e.message,1)}finally{S.pinLoading=0;if(S.tab=='st'&&S.sub=='about')render()}}
 function aboutView(){const st=S.st,v=st.version?'v'+String(st.version).replace(/^v/,''):'';const isBeta=/-/.test(v);
  if(!S.pin&&!S.pinLoading)setTimeout(()=>loadPinned(false),0);
@@ -401,7 +401,7 @@ function aboutView(){const st=S.st,v=st.version?'v'+String(st.version).replace(/
   <div class="ab-title"><span>TinyLane</span><span class="tag">${esc(v)}</span>${isBeta?'<span class="tag t-warn">测试版</span>':''}</div>
   <p class="ab-sub">专为 128–256 MB 内存 OpenWrt 打造的极简单文件透明代理与家庭网关</p>
   <div class="ab-specs">
-   <div><small>转发内核</small><b class="mono">sing-box 1.14.11</b></div>
+   <div><small>转发内核</small><b class="mono">sing-box ${esc(st.core_version||S.up&&S.up.core_cur||'1.14.11')}</b></div>
    <div><small>开源协议</small><b>GPL-3.0</b></div>
    <div><small>运行模式</small><b>单文件 · 零依赖</b></div>
   </div>
@@ -1018,8 +1018,8 @@ function mdLite(t){return esc(t).split('\n').map(l=>{if(/^\s*```/.test(l))return
  if(/^#{1,4}\s/.test(l))return `<div class="un-h">${l.replace(/^#+\s*/,'')}</div>`;if(/^\s{2,}[-*]\s+/.test(l))return `<div class="un-li un-li2">${l.replace(/^\s*[-*]\s+/,'')}</div>`;if(/^\s*[-*]\s+/.test(l))return `<div class="un-li">${l.replace(/^\s*[-*]\s+/,'')}</div>`;return l.trim()?`<div>${l}</div>`:'<div class="un-sp"></div>'}).join('')}
 const pubDay=s=>s?new Date(s).toLocaleDateString('zh-CN',{...tz,month:'numeric',day:'numeric'})+' 发布':'';
 function upSpace(u){const s=u.space;if(!s||s.mode=='flash')return'';return `<div class="banner ${s.mode=='none'?'bad':'warn'} up-sp"><span>${esc(s.msg)}</span></div>`}
-function upOffer(u){const r=u.latest,no=u.space&&u.space.mode=='none',sch=u.scheduled==r.ver;
- return `<h3>有新版本 v${esc(r.ver)}${r.prerelease?' <span class="tag t-warn">测试版</span>':''}</h3><div class="mut up-meta">当前 ${esc(u.cur)} · 下载 ${fmtB(r.gz_size)} · ${pubDay(r.published)}</div>
+function upOffer(u){const r=u.latest,no=u.space&&u.space.mode=='none',sch=u.scheduled==r.ver,cb=u.core&&u.core.bundle_ver;
+ return `<h3>有新版本 v${esc(r.ver)}${r.prerelease?' <span class="tag t-warn">测试版</span>':''}${cb?` <span class="tag t-ok">含内核 v${esc(cb)}</span>`:''}</h3><div class="mut up-meta">当前 ${esc(u.cur)}${cb?` · sing-box ${esc(u.core.cur)} → ${esc(cb)}`:''} · 下载 ${fmtB(r.gz_size)} · ${pubDay(r.published)}</div>
 <div class="up-notes">${r.notes?mdLite(r.notes):'<span class="mut">这个版本没有写更新说明。</span>'}</div>${upSpace(u)}
 ${r.missing?`<div class="banner bad up-sp"><span>这个版本缺少${esc(r.missing)}，不能自动更新。</span></div>`:''}
 <div class="up-btns"><button class="btn pri" data-uo="now" ${no||r.missing?'disabled':''}>立即更新</button><button class="btn" data-uo="${sch?'unsched':'4am'}" ${no||r.missing?'disabled':''}>${sch?'取消 4:00 更新':'今晚 4:00 更新'}</button>
@@ -1059,14 +1059,29 @@ function bindUp(m,box){box.querySelectorAll('[data-uo]').forEach(b=>b.onclick=as
  if(k=='4am'){const r=await act('/update/start',{ver:v,when:'4am'},'已安排今晚 4:00 更新',b);if(r){S.up=r;m.remove();render()}return}
  if(k=='unsched'){const r=await act('/update/start',{ver:v,when:'cancel'},'已取消 4:00 更新',b);if(r){S.up=r;m.remove();render()}return}
  if(k=='now'){b.disabled=true;try{S.up=await A('/update/start',{ver:v});m.upDraw('prog')}catch(err){toast('✗ '+err.message,1);b.disabled=false}}})}
-function updCard(){const u=S.up;if(!u&&!S.upLoading){S.upLoading=1;setTimeout(()=>loadUp().then(()=>{S.upLoading=0;if(S.tab=='st')render()}),0)}if(!u)return `<div class="card"><h3>软件更新</h3><div class="set">当前版本<span class="rov">${esc(S.st.version)}</span></div><p class="mut sm2">读取中…</p></div>`;
+function openCoreNotes(u){const c=u&&u.core,cl=c&&c.latest;if(!cl)return;
+ const cb=c.bundle_ver,repo=c.repo||'SagerNet/sing-box',url=cl.url||`https://github.com/${repo}/releases/tag/${encodeURIComponent(cl.tag||'v'+cl.ver)}`;
+ const tag=cb?' <span class="tag t-ok">新版已集成</span>':c.newer?' <span class="tag t-warn">待适配</span>':' <span class="tag">已是最新</span>';
+ sheet(`<div class="grab"></div><h3>上游内核 sing-box v${esc(cl.ver)}${tag}</h3>
+<div class="mut up-meta">当前内置 ${esc(c.cur||'—')}${cl.published?' · '+pubDay(cl.published):''}</div>
+<div class="up-notes">${cl.notes?mdLite(cl.notes):'<span class="mut">上游未附更新说明，可前往 GitHub 查看详情。</span>'}</div>
+<div class="btns" style="margin-top:14px">${cb&&u.newer?`<button class="btn pri" id="cn_upd">随 TinyLane v${esc(u.latest.ver)} 更新</button>`:''}<a class="btn ${cb&&u.newer?'':'pri'}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">在 GitHub 查看 ↗</a><button class="btn" id="cn_cls">关闭</button></div>
+<p class="mut up-tip">TinyLane 将裁剪后的 sing-box 直接编入单文件以节省内存并保障配置兼容；适配与签名构建完成后，在「软件更新」一键升级即可同步更新内核。</p>`,m=>{
+ const ubtn=m.querySelector('#cn_upd');if(ubtn)ubtn.onclick=()=>{m.remove();openUp('offer')};
+ m.querySelector('#cn_cls').onclick=()=>m.remove()})}
+function updCard(){const u=S.up;if(!u&&!S.upLoading){S.upLoading=1;setTimeout(()=>loadUp().then(()=>{S.upLoading=0;if(S.tab=='st')render()}),0)}if(!u)return `<div class="card"><h3>软件更新</h3><div class="set">当前版本<span class="rov">${esc(S.st.version)}</span></div><div class="set">内置内核<span class="rov">sing-box ${esc(S.st.core_version||'—')}</span></div><p class="mut sm2">读取中…</p></div>`;
  const r=u.latest,busy=u.job&&u.job.phase!='error'||u.trial,pc=u.prev,test=/-/.test(u.cur);
- const line=busy?'正在更新…':u.newer?`有新${r.prerelease?'测试版':'版本'} v${esc(r.ver)}${u.skip==r.ver?' · 已跳过':''}`:r?(test&&r.ver!=u.cur&&!u.beta?`当前为测试版，高于最新正式版 v${esc(r.ver)}`:'已是最新版本'):u.last_check?(u.beta?'暂无可用版本':'暂无正式版'):'尚未检查';
+ const c=u.core||{cur:u.core_cur||S.st.core_version||'—'},cl=c.latest,cb=c.bundle_ver;
+ const cTag=cb?' <span class="tag t-ok">可随新版升级</span>':c.newer?' <span class="tag t-warn">上游有新版</span>':'';
+ const cSub=cb?`sing-box ${esc(c.cur)} · 新版已集成 v${esc(cb)}`:c.newer&&cl?`sing-box ${esc(c.cur)} · 上游已发 v${esc(cl.ver)}，待适配`:cl?`sing-box ${esc(c.cur)} · 上游已是最新`:c.check_err?`sing-box ${esc(c.cur)} · 上游检查失败`:`sing-box ${esc(c.cur)} · 随 TinyLane 一体构建`;
+ const line=busy?'正在更新…':u.newer?`有新${r.prerelease?'测试版':'版本'} v${esc(r.ver)}${cb?' · 含内核 v'+esc(cb):''}${u.skip==r.ver?' · 已跳过':''}`:r?(test&&r.ver!=u.cur&&!u.beta?`当前为测试版，高于最新正式版 v${esc(r.ver)}`:'已是最新版本'):u.last_check?(u.beta?'暂无可用版本':'暂无正式版'):'尚未检查';
  const ro=v=>`<span class="rov">${v}</span>`;
+ const cAct=cb&&!busy?`<button class="btn pri" data-up="open">随新版更新</button>`:c.newer&&cl?`<button class="btn" data-up="core_notes">查看 v${esc(cl.ver)}</button>`:cl?`<button class="btn ghost" data-up="core_notes" style="height:28px;font-size:12px">v${esc(c.cur)}</button>`:ro('v'+esc(c.cur));
  const needStableBtn=test&&(!pc||/-/.test(pc.ver));
  const ch=[1,6,12,24].includes(u.check_hours)?u.check_hours:1;
  const chTxt=ch==1?'每小时':ch==24?'每天':'每 '+ch+' 小时';
  return `<div class="card" id="upc"><h3>软件更新</h3><div class="set">当前版本${ro(esc(u.cur))}</div>
+<div class="set"><div>内置内核${cTag}<div class="mut sm2">${cSub}</div></div>${cAct}</div>
 <div class="set"><div>${u.beta?'最新可用版本':'最新正式版'}${r&&r.prerelease?' <span class="tag t-warn">测试版</span>':''}<div class="mut sm2">${line}</div></div>${busy?'<button class="btn pri" data-up="prog">查看进度</button>':u.newer?`<button class="btn pri" data-up="open">查看 v${esc(r.ver)}</button>`:ro(r?'v'+esc(r.ver):'—')}</div>
 ${u.scheduled&&u.newer?`<div class="banner up-sp"><span>已安排今晚 4:00 更新到 v${esc(u.scheduled)}</span><button class="btn" data-up="unsched">取消</button></div>`:''}
 <div class="set"><div>上次检查<div class="mut sm2">${u.last_check?ago(u.last_check)+' · ':''}${chTxt}自动检查一次</div></div><button class="btn" data-up="check">检查更新</button></div>
@@ -1078,7 +1093,8 @@ ${u.check_err?`<p class="mut sm2 up-err">${esc(u.check_err)}</p>`:''}
 ${needStableBtn?`<div class="set"><div>退回正式版<div class="mut sm2">从 GitHub 下载最新稳定正式版</div></div><button class="btn" data-up="revert_stable" ${busy?'disabled':''}>退回正式版</button></div>`:''}
 <p class="mut sm2 up-tip">更新包均经 Ed25519 签名校验，换版后自检 3 分钟，异常自动退回。</p></div>`}
 async function handleUpClick(e){const k=e.dataset.up;
- if(k=='check'){const r=await act('/update/check',{},null,e);if(r){S.up=r;toast(r.newer?'有新版本 v'+r.latest.ver:r.latest?'已是最新版本':'暂无可用版本');render();if(r.newer&&!(r.skip==r.latest.ver))openUp('offer')}else loadUp().then(render);return}
+ if(k=='check'){const r=await act('/update/check',{},null,e);if(r){S.up=r;const c=r.core;toast(r.newer?`有新版本 v${r.latest.ver}${c&&c.bundle_ver?' · 含内核 v'+c.bundle_ver:''}`:c&&c.newer&&c.latest?`TinyLane 已是最新 · 上游内核有新版 v${c.latest.ver}`:r.latest?'已是最新版本':'暂无可用版本');render();if(r.newer&&!(r.skip==r.latest.ver))openUp('offer')}else loadUp().then(render);return}
+ if(k=='core_notes')return openCoreNotes(S.up);
  if(k=='open')return openUp('offer');
  if(k=='prog')return openUp();
  if(k=='unsched'){const r=await act('/update/start',{ver:S.up.scheduled,when:'cancel'},'已取消 4:00 更新',e);if(r){S.up=r;render()}return}

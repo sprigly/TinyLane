@@ -1,8 +1,9 @@
 #!/bin/sh
-# 在沙盒编译 tinylane（linux/arm64|amd64|arm）。源码在 src/，同步进 sing-box v1.14.11 源码树后编译。
+# 在沙盒编译 tinylane（linux/arm64|amd64|arm）。源码在 src/，同步进 sing-box 源码树后编译（版本见 SINGBOX_VERSION）。
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-# 可用环境变量覆盖：SB=sing-box v1.14.11 源码目录，GOBIN_DIR=Go 所在目录，GOMODCACHE=模块缓存（CI 里用默认值）
+SB_VER=${SB_VER:-$(tr -d ' \r\n' < "$HERE/SINGBOX_VERSION" 2>/dev/null || echo 1.14.11)}
+# 可用环境变量覆盖：SB=sing-box 源码目录，SB_VER=内核版本号，GOBIN_DIR=Go 所在目录，GOMODCACHE=模块缓存（CI 里用默认值）
 SB=${SB:-/workspace/work/sbbuild/sing-box}
 [ -n "${GOBIN_DIR:-}" ] && export PATH=$GOBIN_DIR:$PATH
 [ -d /workspace/work/sbbuild/go/bin ] && export PATH=/workspace/work/sbbuild/go/bin:$PATH
@@ -37,5 +38,5 @@ mkdir -p "$(dirname "$OUT")"
 # 可选：TL_VERSION 仅用于 develop 滚动 Alpha 构建注入 -alpha.<build>；正式版 / RC / Beta 不设置以保持逐字节可复现
 VER_LDFLAG=""
 [ -n "${TL_VERSION:-}" ] && VER_LDFLAG="-X main.tlVersion=${TL_VERSION}"
-go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.11 -X main.builtinBypass=${TL_BUILTIN_BYPASS:-} ${VER_LDFLAG}" -tags with_quic,with_clash_api,with_gvisor,with_utls -o "$OUT" ./cmd/tinylane
+go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=${SB_VER} -X main.builtinBypass=${TL_BUILTIN_BYPASS:-} ${VER_LDFLAG}" -tags with_quic,with_clash_api,with_gvisor,with_utls -o "$OUT" ./cmd/tinylane
 ls -l "$OUT"

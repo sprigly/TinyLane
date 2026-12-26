@@ -33,8 +33,11 @@ jobs:
           check-latest: false
           cache: false
 
-      - name: 获取 sing-box v1.14.11 源码
-        run: git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+      - name: 获取 sing-box 源码
+        run: |
+          SB_VER=$(tr -d ' \r\n' < SINGBOX_VERSION)
+          echo "SB_VER=$SB_VER" >> "$GITHUB_ENV"
+          git clone --depth 1 --branch "v${SB_VER}" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
 
       - name: 编译（可复现）
         env:
