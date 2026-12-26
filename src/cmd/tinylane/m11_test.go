@@ -989,6 +989,7 @@ func TestM11CoreVersionAndUpstreamCheck(t *testing.T) {
 	e := newFakeEnv(t, "0.7.0")
 	u := e.updater("0.7.0", okFns())
 	u.api = srv.URL
+	u.coreRepo = "SagerNet/sing-box"
 	u.coreVer = "1.14.11"
 
 	// 场景 A：TinyLane 已是最新，但上游 sing-box 有新版 1.14.12（待适配）

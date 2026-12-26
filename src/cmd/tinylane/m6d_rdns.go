@@ -453,7 +453,10 @@ func rdnsBlocksClear(sock string) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
-	c.Write([]byte("!BLOCKS_CLEAR\n"))
+	if _, err := c.Write([]byte("!BLOCKS_CLEAR\n")); err != nil {
+		return
+	}
+	bufio.NewScanner(c).Scan()
 }
 
 // rdnsOutTraffic：读取内核按节点名累计的实时 [up, down] 字节。通信失败返回 nil（区分于合法空表）。
