@@ -110,7 +110,7 @@ func importSingBoxJSON(data []byte) ([]Node, []string, error) {
 	for _, ob := range append(doc.Outbounds, doc.Endpoints...) {
 		t, _ := ob["type"].(string)
 		switch t {
-		case "hysteria2", "vless", "vmess", "trojan", "shadowsocks", "tuic", "anytls", "socks", "http", "wireguard":
+		case "hysteria2", "vless", "vmess", "trojan", "shadowsocks", "tuic", "anytls", "snell", "socks", "http", "wireguard":
 		case "direct", "block", "dns", "selector", "urltest":
 			continue
 		default:

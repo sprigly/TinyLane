@@ -59,6 +59,7 @@ func m14BaseConfig(dir string) *Config {
 	c.DNS.Detour = "proxy"
 	c.RuleSets.Dir = dir
 	c.DirectTimeoutS = 15
+	c.applyDefaults()
 	c.computeEff()
 	return c
 }
@@ -199,7 +200,7 @@ func TestM14SnellImportAndRoundtrip(t *testing.T) {
   - {name: "SN6", type: snell, server: s6.example.com, port: 6162, psk: psk6, version: 6, userkey: uk6, mode: unshaped, reuse: true}
 `
 	nodes, warns, format, err := parseSubscription([]byte(yml))
-	if err != nil || format != "clash" || len(nodes) != 3 {
+	if err != nil || format != "Clash YAML" || len(nodes) != 3 {
 		t.Fatalf("parseSubscription snell clash failed: len=%d format=%s warns=%v err=%v", len(nodes), format, warns, err)
 	}
 	if num(nodes[0].Outbound, "version") != 4 || str(nodes[0].Outbound, "obfs_mode") != "http" || str(nodes[0].Outbound, "obfs_host") != "cdn.example.com" {
