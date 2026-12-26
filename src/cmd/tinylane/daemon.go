@@ -135,6 +135,7 @@ func cmdDaemon(args []string) error {
 	go d.acct.loop()
 	go d.newDeviceLoop()
 	go d.staleConnLoop()
+	go d.scheduleLoop()
 	d.kern = newKernConns(d)
 	go d.kern.loop()
 	if !d.noWatchdog {
@@ -631,6 +632,9 @@ func (d *Daemon) applyEdit(o applyOpts, mutate func(m map[string]any) error) err
 		return fmt.Errorf("clash_api.secret 不能为空")
 	}
 	if o.metaOnly {
+		if o.desc != "" {
+			d.saveSnapshot(orig, o.desc)
+		}
 		if err := writeFileAtomic(d.cfgPath+".prev", orig, 0o600); err != nil {
 			return err
 		}
@@ -662,7 +666,8 @@ func (d *Daemon) applyEdit(o applyOpts, mutate func(m map[string]any) error) err
 	nftChanged := !bytes.Equal(nftText, oldNft)
 	old := d.conf()
 
-	// 落盘
+	// 落盘前自动保存历史快照（最多保留 10 份）
+	d.saveSnapshot(orig, o.desc)
 	if err := writeFileAtomic(d.cfgPath+".prev", orig, 0o600); err != nil {
 		return err
 	}

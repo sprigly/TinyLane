@@ -852,18 +852,39 @@ func (s *SubManager) fetchWithInfo(sub Sub, ua string) ([]byte, subInfo, error) 
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return b, si, err
 	}
-	data, si, err := try(httpClientDirect(dns))
-	if err == nil {
-		return data, si, nil
+	proxyAddr := c.MixedListen
+	if proxyAddr == "" && c.LANProxy.Enabled {
+		proxyAddr = fmt.Sprintf("%s:%d", lanProxyListenIP(c), c.LANProxy.Port)
 	}
-	if c.MixedListen != "" { // 直连失败 → 经代理再试
-		px, _ := url.Parse("http://" + c.MixedListen)
+	if proxyAddr == "" {
+		proxyAddr = c.ProbeListen
+	}
+	tryProxy := func() ([]byte, subInfo, error) {
+		if proxyAddr == "" {
+			return nil, subInfo{}, fmt.Errorf("未配置本地代理入口，无法经代理拉取订阅")
+		}
+		px, _ := url.Parse("http://" + proxyAddr)
+		if c.LANProxy.Enabled && proxyAddr == fmt.Sprintf("%s:%d", lanProxyListenIP(c), c.LANProxy.Port) && c.LANProxy.Username != "" {
+			px.User = url.UserPassword(c.LANProxy.Username, c.LANProxy.Password)
+		}
 		hc := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(px), DisableKeepAlives: true}}
-		if d2, si2, err2 := try(hc); err2 == nil {
+		return try(hc)
+	}
+	switch strings.ToLower(strings.TrimSpace(sub.FetchMode)) {
+	case "direct":
+		return try(httpClientDirect(dns))
+	case "proxy":
+		return tryProxy()
+	default:
+		data, si, err := try(httpClientDirect(dns))
+		if err == nil {
+			return data, si, nil
+		}
+		if d2, si2, err2 := tryProxy(); err2 == nil {
 			return d2, si2, nil
 		}
+		return nil, subInfo{}, err
 	}
-	return nil, subInfo{}, err
 }
 
 // Preview：下载 + 解析 + 计算差异，结果暂存，Apply 时使用。

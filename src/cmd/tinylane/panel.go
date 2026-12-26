@@ -75,6 +75,7 @@ func (p *Panel) serve() {
 		mux.HandleFunc(k, p.icon)
 	}
 	mux.HandleFunc("/api/", p.api)
+	mux.HandleFunc("/sub/", p.serveSubShare)
 	mux.HandleFunc("/cgi-bin/luci/tinylane-sso", p.luciSSO)
 	for {
 		addrs := p.listenAddrs()
@@ -289,6 +290,9 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 			rt[k] = v
 		}
 		for k, v := range p.routesM12() {
+			rt[k] = v
+		}
+		for k, v := range p.routesM13() {
 			rt[k] = v
 		}
 		p.rt = rt
@@ -585,6 +589,14 @@ func (p *Panel) routes() map[string]handler {
 			if _, ok := in["block_quic"]; ok {
 				bq = getb(in, "block_quic")
 			}
+			bbt := old != nil && old.BypassBT
+			if _, ok := in["bypass_bt"]; ok {
+				bbt = getb(in, "bypass_bt")
+			}
+			bdot := old != nil && old.BlockDoT
+			if _, ok := in["block_dot"]; ok {
+				bdot = getb(in, "block_dot")
+			}
 			hasExcl := false
 			var excl []string
 			if rawEx, ok := in["cn_bypass_exclude"]; ok {
@@ -642,13 +654,19 @@ func (p *Panel) routes() map[string]handler {
 			}
 			exclSame := !hasExcl || (old != nil && sameStrList(excl, old.CNBypassExclude))
 			lpSame := !hasLP || (old != nil && lp == old.LANProxy)
-			metaOnly := old != nil && q == old.SQM && by == oldBypass && to == old.DirectTimeoutS && bq == old.BlockQUIC && exclSame && lpSame
+			metaOnly := old != nil && q == old.SQM && by == oldBypass && to == old.DirectTimeoutS && bq == old.BlockQUIC && bbt == old.BypassBT && bdot == old.BlockDoT && exclSame && lpSame
 			return nil, d.applyEdit(applyOpts{metaOnly: metaOnly, desc: "网络优化与局域网代理设置已保存"}, func(m map[string]any) error {
 				m["sqm"] = q
 				m["kernel_cn_bypass"] = by
 				m["direct_connect_timeout_s"] = to
 				if _, ok := in["block_quic"]; ok {
 					m["block_quic"] = bq
+				}
+				if _, ok := in["bypass_bt"]; ok {
+					m["bypass_bt"] = bbt
+				}
+				if _, ok := in["block_dot"]; ok {
+					m["block_dot"] = bdot
 				}
 				if hasExcl {
 					if len(excl) == 0 {
@@ -758,6 +776,11 @@ func (p *Panel) routes() map[string]handler {
 			if _, ok := in["optimistic"]; ok {
 				hasOpt, optOn = true, getb(in, "optimistic")
 			}
+			hasStore := false
+			storeOn := true
+			if _, ok := in["store_dns"]; ok {
+				hasStore, storeOn = true, getb(in, "store_dns")
+			}
 			hasCap := false
 			capVal := 0
 			if _, ok := in["cache_capacity"]; ok {
@@ -787,6 +810,9 @@ func (p *Panel) routes() map[string]handler {
 				dm["foreign"] = foreign
 				if hasOpt {
 					dm["optimistic"] = optOn
+				}
+				if hasStore {
+					dm["store_dns"] = storeOn
 				}
 				if hasCap {
 					dm["cache_capacity"] = capVal
@@ -967,13 +993,15 @@ func (p *Panel) routes() map[string]handler {
 			})
 		},
 		"POST /node/add": func(r *http.Request, in map[string]json.RawMessage) (any, error) {
-			var n Node
+			var nl []Node
+			var warns []string
 			var err error
 			if wgConf := strings.TrimSpace(gets(in, "wg_conf")); wgConf != "" {
-				n, err = parseWireGuardConf(wgConf, strings.TrimSpace(gets(in, "name")))
-				if err != nil {
-					return nil, err
+				n, e := parseWireGuardConf(wgConf, strings.TrimSpace(gets(in, "name")))
+				if e != nil {
+					return nil, e
 				}
+				nl = []Node{n}
 			} else if rawM, ok := in["manual"]; ok && len(rawM) > 2 && strings.TrimSpace(string(rawM)) != "null" {
 				var fm struct {
 					Type         string `json:"type"`
@@ -998,6 +1026,7 @@ func (p *Panel) routes() map[string]handler {
 				if fm.Server == "" || fm.Port < 1 || fm.Port > 65535 {
 					return nil, fmt.Errorf("请填写有效的服务器地址与端口（1–65535）")
 				}
+				var n Node
 				switch fm.Type {
 				case "wireguard", "wg":
 					nm := strings.TrimSpace(fm.Name)
@@ -1048,40 +1077,94 @@ func (p *Panel) routes() map[string]handler {
 				default:
 					return nil, fmt.Errorf("表单模式支持 SOCKS5 / HTTP(S) / WireGuard，其他协议请使用分享链接")
 				}
+				nl = []Node{n}
 			} else {
 				rawLink := strings.TrimSpace(gets(in, "link"))
 				if strings.Contains(rawLink, "[Interface]") && strings.Contains(rawLink, "[Peer]") {
-					n, err = parseWireGuardConf(rawLink, strings.TrimSpace(gets(in, "name")))
+					n, e := parseWireGuardConf(rawLink, strings.TrimSpace(gets(in, "name")))
+					if e != nil {
+						return nil, e
+					}
+					nl = []Node{n}
 				} else {
-					n, err = linkToNode(rawLink)
+					var lines []string
+					for _, ln := range strings.Split(rawLink, "\n") {
+						ln = strings.TrimSpace(ln)
+						if ln != "" && strings.Contains(ln, "://") {
+							lines = append(lines, ln)
+						}
+					}
+					if len(lines) <= 1 {
+						n, e := linkToNode(rawLink)
+						if e != nil {
+							return nil, e
+						}
+						nl = []Node{n}
+					} else {
+						for _, ln := range lines {
+							n, e := linkToNode(ln)
+							if e != nil {
+								warns = append(warns, e.Error())
+								continue
+							}
+							nl = append(nl, n)
+						}
+						if len(nl) == 0 {
+							return nil, fmt.Errorf("未解析出有效分享链接：%s", strings.Join(warns, "；"))
+						}
+					}
 				}
-				if err != nil {
-					return nil, err
+			}
+			nmOverride := strings.TrimSpace(gets(in, "name"))
+			dt := strings.TrimSpace(gets(in, "detour"))
+			existing := nodeMap(d.conf())
+			seenNew := map[string]bool{}
+			for i := range nl {
+				if len(nl) == 1 && nmOverride != "" {
+					nl[i].Name = nmOverride
 				}
-			}
-			if nm := strings.TrimSpace(gets(in, "name")); nm != "" {
-				n.Name = nm
-			}
-			if dt := strings.TrimSpace(gets(in, "detour")); dt != "" {
-				if n.Outbound == nil {
-					n.Outbound = M{}
+				if len(nl) == 1 {
+					if _, dup := existing[nl[i].Name]; dup {
+						return nil, fmt.Errorf("已有同名节点「%s」，请填一个名称", nl[i].Name)
+					}
+				} else {
+					base := nl[i].Name
+					for k := 2; ; k++ {
+						if _, d1 := existing[nl[i].Name]; !d1 && !seenNew[nl[i].Name] {
+							break
+						}
+						nl[i].Name = fmt.Sprintf("%s %d", base, k)
+					}
+					seenNew[nl[i].Name] = true
 				}
-				n.Outbound["detour"] = dt
+				if dt != "" {
+					if nl[i].Outbound == nil {
+						nl[i].Outbound = M{}
+					}
+					nl[i].Outbound["detour"] = dt
+				}
+				nl[i].Source = "manual"
 			}
-			n.Source = "manual"
-			if _, dup := nodeMap(d.conf())[n.Name]; dup {
-				return nil, fmt.Errorf("已有同名节点「%s」，请填一个名称", n.Name)
-			}
-			nl := []Node{n}
 			if w := resolvePins(nl, nil, d.conf().DNS.CN[0]); len(w) > 0 {
 				return nil, fmt.Errorf("证书指纹没能确认（连不上服务器或指纹不一致），没有添加")
 			}
-			n = nl[0]
-			return map[string]string{"name": n.Name}, d.applyEdit(applyOpts{desc: "手动添加节点 " + n.Name}, func(m map[string]any) error {
+			names := make([]string, len(nl))
+			for i, x := range nl {
+				names[i] = x.Name
+			}
+			desc := "手动添加节点 " + names[0]
+			if len(names) > 1 {
+				desc = fmt.Sprintf("批量添加 %d 个手动节点", len(names))
+			}
+			err = d.applyEdit(applyOpts{desc: desc}, func(m map[string]any) error {
 				nodes, _ := m["nodes"].([]any)
-				m["nodes"] = append(nodes, n)
+				for _, x := range nl {
+					nodes = append(nodes, x)
+				}
+				m["nodes"] = nodes
 				return nil
 			})
+			return map[string]any{"name": names[0], "added": names, "count": len(names), "warns": warns}, err
 		},
 		"POST /node/detour": func(r *http.Request, in map[string]json.RawMessage) (any, error) {
 			name, detour := strings.TrimSpace(gets(in, "name")), strings.TrimSpace(gets(in, "detour"))
@@ -1218,7 +1301,16 @@ func (p *Panel) routes() map[string]handler {
 			if qgb < 0 {
 				qgb = 0
 			}
-			s := Sub{Name: strings.TrimSpace(gets(in, "name")), URL: strings.TrimSpace(gets(in, "url")), Auto: gets(in, "auto"), QuotaGB: qgb}
+			fm := strings.ToLower(strings.TrimSpace(gets(in, "fetch_mode")))
+			if fm == "auto" {
+				fm = ""
+			}
+			if fm != "" && fm != "proxy" && fm != "direct" {
+				return nil, fmt.Errorf("订阅拉取方式只能是 auto / proxy / direct")
+			}
+			hasUA := in["ua"] != nil
+			uaVal := strings.TrimSpace(gets(in, "ua"))
+			s := Sub{Name: strings.TrimSpace(gets(in, "name")), URL: strings.TrimSpace(gets(in, "url")), Auto: gets(in, "auto"), FetchMode: fm, UA: uaVal, QuotaGB: qgb}
 			return nil, d.applyEdit(applyOpts{metaOnly: true, desc: "订阅「" + s.Name + "」已保存"}, func(m map[string]any) error {
 				var subs []Sub
 				b, _ := json.Marshal(m["subscriptions"])
@@ -1232,7 +1324,10 @@ func (p *Panel) routes() map[string]handler {
 					if subs[idx].Name != s.Name {
 						return fmt.Errorf("订阅名称不能修改（节点按名称归属）")
 					}
-					s.Updated, s.Count, s.UA = subs[idx].Updated, subs[idx].Count, subs[idx].UA
+					s.Updated, s.Count = subs[idx].Updated, subs[idx].Count
+					if !hasUA {
+						s.UA = subs[idx].UA
+					}
 					s.SubUp, s.SubDown, s.SubTotal, s.SubExpire, s.SubNote = subs[idx].SubUp, subs[idx].SubDown, subs[idx].SubTotal, subs[idx].SubExpire, subs[idx].SubNote
 					subs[idx] = s
 				} else {
@@ -1518,7 +1613,7 @@ func (p *Panel) state() map[string]any {
 		"main_group":    c.MainGroup, "groups": gv, "nodes": nv, "rules": rules,
 		"guest": c.Guest, "devices": c.Devices, "subs": subs, "rulesets": rs, "builtin_rulesets": brs,
 		"watchdog": c.Watchdog, "events": d.events.recent(60), "auto": autoViewD(d, c),
-		"optimize": map[string]any{"sqm": c.SQM, "kernel_cn_bypass": c.KernelCNBypass == nil || *c.KernelCNBypass, "block_quic": c.BlockQUIC, "direct_connect_timeout_s": c.DirectTimeoutS, "kernel_conn_log": kernLogOn(c), "kern": d.kern.stats(), "core_mem_limit_mb": coreMemLimitMB(c),
+		"optimize": map[string]any{"sqm": c.SQM, "kernel_cn_bypass": c.KernelCNBypass == nil || *c.KernelCNBypass, "block_quic": c.BlockQUIC, "bypass_bt": c.BypassBT, "block_dot": c.BlockDoT, "direct_connect_timeout_s": c.DirectTimeoutS, "kernel_conn_log": kernLogOn(c), "kern": d.kern.stats(), "core_mem_limit_mb": coreMemLimitMB(c),
 			"cn_bypass_exclude": nonNilStrs(c.CNBypassExclude),
 			"lan_proxy": map[string]any{
 				"enabled":      c.LANProxy.Enabled,
@@ -1528,8 +1623,9 @@ func (p *Panel) state() map[string]any {
 				"lan_ip":       lanProxyListenIP(c),
 			},
 			"cn4_count": len(loadCN4(c.RuleSets.Dir)), "sqm_available": fileExists(d.sqmScript)},
-		"notify": notifyView(c.Notify),
-		"basic":  map[string]any{"lan_iface": c.LAN.Iface, "tproxy_port": c.TProxyPort, "dns_cn": c.DNS.CN, "dns_foreign": c.DNS.Foreign, "dns_optimistic": c.dnsOptimistic(), "dns_cache_capacity": c.DNS.CacheCapacity, "dns_hosts": nonNilMap(c.DNS.Hosts), "mixed": c.MixedListen, "log_level": c.LogLevel},
+		"notify":    notifyView(c.Notify),
+		"sub_share": subShareView(c, firstNonEmpty(func() string { if as := p.listenAddrs(); len(as) > 0 { return as[0] }; return "" }())),
+		"basic":     map[string]any{"lan_iface": c.LAN.Iface, "tproxy_port": c.TProxyPort, "dns_cn": c.DNS.CN, "dns_foreign": c.DNS.Foreign, "dns_optimistic": c.dnsOptimistic(), "dns_store": c.dnsStore(), "dns_cache_capacity": c.DNS.CacheCapacity, "dns_hosts": nonNilMap(c.DNS.Hosts), "mixed": c.MixedListen, "log_level": c.LogLevel},
 		"rss":    map[string]int64{"core": procRSS(d.corePid()), "daemon": procRSS(os.Getpid())},
 		"import": map[string]any{"exclude": c.importExclude(), "default_exclude": defaultImportExclude, "egress_probe": c.egressAuto()},
 	}
@@ -1613,11 +1709,14 @@ type devView struct {
 	State      string `json:"state"`
 	LastActive int64  `json:"last_active,omitempty"`
 	// M6：nft 按设备计数（含国内直连绕过 sing-box 的流量）
-	TodayUp    int64 `json:"today_up"`
-	TodayDown  int64 `json:"today_down"`
-	NUpR       int64 `json:"nft_up_rate"`
-	NDownR     int64 `json:"nft_down_rate"`
-	DNSBlocked int64 `json:"dns_blocked,omitempty"`
+	TodayUp    int64        `json:"today_up"`
+	TodayDown  int64        `json:"today_down"`
+	NUpR       int64        `json:"nft_up_rate"`
+	NDownR     int64        `json:"nft_down_rate"`
+	DNSBlocked int64        `json:"dns_blocked,omitempty"`
+	Sched      *DevSchedule `json:"schedule,omitempty"`
+	SchedState string       `json:"schedule_state,omitempty"` // paused | scheduled
+	PauseLeft  int          `json:"pause_left_min,omitempty"`
 }
 
 func (p *Panel) conns() (any, error) {
@@ -1881,12 +1980,25 @@ func (p *Panel) devices(cl []devConn, rate map[string][2]int64) []devView {
 			out = append(out, devView{MAC: m, Black: true, Name: c.DeviceNames[m], Mode: "follow", State: "offline"})
 		}
 	}
+	schedByMAC := map[string]DevSchedule{}
+	for _, sc := range c.Schedules {
+		schedByMAC[strings.ToLower(sc.MAC)] = sc
+	}
+	nowCST := time.Now().In(cst)
 	blkByIP := rdnsBlocks(filepath.Join(p.d.workDir, rdnsSock)).ByIP
 	for i := range out {
 		t, rt := p.d.acct.lookup(out[i].MAC, out[i].IP)
 		out[i].TodayUp, out[i].TodayDown, out[i].NUpR, out[i].NDownR = t[0], t[1], rt[0], rt[1]
 		if out[i].IP != "" && blkByIP != nil {
 			out[i].DNSBlocked = blkByIP[out[i].IP]
+		}
+		if sc, ok := schedByMAC[strings.ToLower(out[i].MAC)]; ok {
+			scc := sc
+			out[i].Sched = &scc
+			if act, reason, rem := scheduleStatus(sc, nowCST); act {
+				out[i].SchedState = reason
+				out[i].PauseLeft = rem
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

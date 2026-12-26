@@ -374,9 +374,9 @@ func (d *Daemon) healthCheck() map[string]any {
 		}
 	}
 
-	items := make([]healthItem, 5)
+	items := make([]healthItem, 6)
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 
 	// 1. 国内直连连通性
 	go func() {
@@ -515,6 +515,33 @@ func (d *Daemon) healthCheck() map[string]any {
 			items[4] = healthItem{K: "sys", Name: "系统与内存", Status: st, Detail: fmt.Sprintf("可用 %d MB · 内核 %d MB", availMB, coreMB)}
 		} else {
 			items[4] = healthItem{K: "sys", Name: "系统与内存", Status: "ok", Detail: fmt.Sprintf("内核正常 · %d MB", coreMB)}
+		}
+	}()
+
+	// 6. IPv6 泄漏与外部 DoT DNS 防护检查（零外网耗时）
+	go func() {
+		defer wg.Done()
+		hasGlobalV6 := false
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			for _, a := range addrs {
+				if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() == nil && ipn.IP.IsGlobalUnicast() && !ipn.IP.IsPrivate() {
+					hasGlobalV6 = true
+					break
+				}
+			}
+		}
+		if hasGlobalV6 {
+			if c.BlockDoT {
+				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "已拦截外部 IPv6 DNS / DoT 853"}
+			} else {
+				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "warn", Detail: "检测到公网 IPv6，建议开启 DNS 防抢答"}
+			}
+			return
+		}
+		if c.BlockDoT {
+			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "无公网 IPv6 泄漏 · DoT 防护开"}
+		} else {
+			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "未检测到公网 IPv6 泄漏"}
 		}
 	}()
 
@@ -1128,7 +1155,9 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		return resp.StatusCode, resp.Header.Get("Location"), resp.Header, string(b), nil
 	}
 
-	items := make([]unlockItem, 11)
+	items := make([]unlockItem, 12)
+	var ipMeta map[string]any
+	var ipMetaMu sync.Mutex
 	sem := make(chan struct{}, 4) // 固定 4 并发池，严格控低内存峰值
 	var wg sync.WaitGroup
 	run := func(idx int, fn func() unlockItem) {
@@ -1141,7 +1170,48 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}()
 	}
 
-	// ---- AI 与搜索（4 项）----
+	// 按需探测落地 IP 住宅/机房属性（仅点击解锁时查一次，零常驻内存）
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		code, _, _, body, err := fetch("http://ip-api.com/json/?fields=status,query,countryCode,isp,org,as,hosting,proxy,mobile", 4<<10)
+		if err != nil || code != 200 {
+			return
+		}
+		var r struct {
+			Status      string `json:"status"`
+			Query       string `json:"query"`
+			CountryCode string `json:"countryCode"`
+			ISP         string `json:"isp"`
+			Org         string `json:"org"`
+			AS          string `json:"as"`
+			Hosting     bool   `json:"hosting"`
+			Proxy       bool   `json:"proxy"`
+			Mobile      bool   `json:"mobile"`
+		}
+		if json.Unmarshal([]byte(body), &r) != nil || r.Status != "success" {
+			return
+		}
+		kind := "residential"
+		if r.Mobile {
+			kind = "mobile"
+		} else if r.Hosting {
+			kind = "hosting"
+		} else if r.Proxy {
+			kind = "proxy"
+		}
+		ipMetaMu.Lock()
+		ipMeta = map[string]any{
+			"ip": r.Query, "cc": strings.ToUpper(r.CountryCode),
+			"isp": r.ISP, "org": firstNonEmpty(r.Org, r.ISP), "asn": r.AS,
+			"hosting": r.Hosting, "proxy": r.Proxy, "mobile": r.Mobile, "kind": kind,
+		}
+		ipMetaMu.Unlock()
+	}()
+
+	// ---- AI 与搜索（5 项）----
 	run(0, func() unlockItem {
 		code, _, _, body, err := fetch("https://api.openai.com/v1/models", 8<<10)
 		if err != nil {
@@ -1212,8 +1282,30 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		return unlockItem{"google", "ai", "Google 搜索", "partial", fmt.Sprintf("异常（HTTP %d）", code)}
 	})
 
-	// ---- 流媒体与影音（7 项）----
 	run(4, func() unlockItem {
+		code, loc, _, body, err := fetch("https://www.meta.ai/", 32<<10)
+		if err != nil {
+			return unlockItem{"metaai", "ai", "Meta AI", "err", "连接超时"}
+		}
+		ll := strings.ToLower(loc)
+		lb := strings.ToLower(body)
+		if strings.Contains(lb, "not yet available in your country") ||
+			strings.Contains(lb, "isn't available in your country") ||
+			strings.Contains(lb, "unavailable in your region") ||
+			strings.Contains(ll, "unavailable") || code == 451 {
+			return unlockItem{"metaai", "ai", "Meta AI", "no", "地区不支持"}
+		}
+		if code == 200 || (code >= 300 && code < 400 && strings.Contains(ll, "meta.ai")) {
+			return unlockItem{"metaai", "ai", "Meta AI", "ok", "已解锁"}
+		}
+		if code == 403 {
+			return unlockItem{"metaai", "ai", "Meta AI", "partial", "触发风控（403）"}
+		}
+		return unlockItem{"metaai", "ai", "Meta AI", "partial", fmt.Sprintf("受限（HTTP %d）", code)}
+	})
+
+	// ---- 流媒体与影音（7 项）----
+	run(5, func() unlockItem {
 		code, _, hdr, _, err := fetch("https://www.netflix.com/title/81280792", 8<<10)
 		if err != nil {
 			return unlockItem{"netflix", "media", "Netflix", "err", "连接超时"}
@@ -1230,7 +1322,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 			return unlockItem{"netflix", "media", "Netflix", "no", fmt.Sprintf("不可用（HTTP %d）", code)}
 		}
 	})
-	run(5, func() unlockItem {
+	run(6, func() unlockItem {
 		code, loc, _, body, err := fetch("https://www.disneyplus.com/", 16<<10)
 		if err != nil {
 			return unlockItem{"disney", "media", "Disney+", "err", "连接超时"}
@@ -1244,7 +1336,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}
 		return unlockItem{"disney", "media", "Disney+", "no", fmt.Sprintf("受限（HTTP %d）", code)}
 	})
-	run(6, func() unlockItem {
+	run(7, func() unlockItem {
 		code, loc, _, body, err := fetch("https://www.youtube.com/premium", 96<<10)
 		if err != nil {
 			return unlockItem{"youtube", "media", "YouTube Premium", "err", "连接超时"}
@@ -1264,7 +1356,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}
 		return unlockItem{"youtube", "media", "YouTube Premium", "no", fmt.Sprintf("不可用（HTTP %d）", code)}
 	})
-	run(7, func() unlockItem {
+	run(8, func() unlockItem {
 		code, _, _, body, err := fetch("https://www.tiktok.com/explore", 160<<10)
 		if err != nil {
 			return unlockItem{"tiktok", "media", "TikTok", "err", "连接超时"}
@@ -1281,7 +1373,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}
 		return unlockItem{"tiktok", "media", "TikTok", "partial", "未识别到地区"}
 	})
-	run(8, func() unlockItem {
+	run(9, func() unlockItem {
 		code, _, _, body, err := fetch("https://spclient.wg.spotify.com/signup/public/v1/account?validate=1&country=XX", 4<<10)
 		if err != nil {
 			return unlockItem{"spotify", "media", "Spotify", "err", "连接超时"}
@@ -1298,7 +1390,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}
 		return unlockItem{"spotify", "media", "Spotify", "no", fmt.Sprintf("不可用（HTTP %d）", code)}
 	})
-	run(9, func() unlockItem {
+	run(10, func() unlockItem {
 		code, _, _, body, err := fetch("https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi", 4<<10)
 		if err != nil {
 			return unlockItem{"bilibili", "media", "Bilibili 港澳台", "err", "连接超时"}
@@ -1316,7 +1408,7 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 		}
 		return unlockItem{"bilibili", "media", "Bilibili 港澳台", "no", fmt.Sprintf("不可用（HTTP %d）", code)}
 	})
-	run(10, func() unlockItem {
+	run(11, func() unlockItem {
 		code, _, _, body, err := fetch("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=14667", 4<<10)
 		if err != nil {
 			return unlockItem{"bahamut", "media", "动画疯 Bahamut", "err", "连接超时"}
@@ -1331,6 +1423,9 @@ func (d *Daemon) probeUnlock(name string) (map[string]any, error) {
 	})
 	wg.Wait()
 	out := map[string]any{"node": name, "items": items}
+	if ipMeta != nil {
+		out["ip_meta"] = ipMeta
+	}
 	if d.egress != nil {
 		if eg, ok, _ := d.egress.get(name); ok {
 			out["egress"] = eg

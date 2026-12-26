@@ -69,6 +69,7 @@ type Config struct {
 		Detour        string            `json:"foreign_detour"`
 		Fallback      []string          `json:"fallback"`                 // tinylane 停止后 dnsmasq 改回的上游
 		Optimistic    *bool             `json:"optimistic,omitempty"`     // DNS 乐观缓存（默认开，TTL 过期 0ms 返回并后台异步刷新）
+		StoreDNS      *bool             `json:"store_dns,omitempty"`      // DNS 缓存持久化到 cache_file（默认开，热重载保留缓存不写闪存）
 		CacheCapacity int               `json:"cache_capacity,omitempty"` // DNS 缓存条数上限（默认 2048，-1 不限）
 		Hosts         map[string]string `json:"hosts,omitempty"`          // 自定义静态 Hosts（域名 -> IP，多个 IP 用逗号/空格分隔）
 	} `json:"dns"`
@@ -96,10 +97,18 @@ type Config struct {
 	DirectTimeoutS int `json:"direct_connect_timeout_s,omitempty"`
 	// BlockQUIC：拒绝走代理的 QUIC（UDP 443），强制视频/网页回退 TCP 代理，减少卡顿与路由器 CPU 占用
 	BlockQUIC bool `json:"block_quic,omitempty"`
+	// BypassBT：利用内核嗅探将 BitTorrent / PT 流量强制直连，防止偷跑代理耗尽机场流量
+	BypassBT bool `json:"bypass_bt,omitempty"`
+	// BlockDoT：在 nft 层拦截局域网终端直连公网 TCP/UDP 853（DoT）与 IPv6 53/853，防止 DNS 抢答与绕过去广告
+	BlockDoT bool `json:"block_dot,omitempty"`
 	// CNBypassExclude：核内直连排除段（跳过 nft @cn4 与 geoip-cn 直连，用于修复被误判的海外云段如腾讯云海外 43.168.0.0/14）
 	CNBypassExclude []string `json:"cn_bypass_exclude,omitempty"`
 	// LANProxy：面向局域网的 HTTP/SOCKS5 混合代理入站（严格绑定到 LAN IP，绝不监听 0.0.0.0）
 	LANProxy LANProxyConf `json:"lan_proxy,omitempty"`
+	// SubShare：路由器聚合订阅下发（带独立随机 Token，严格走 LAN 监听，手机/电脑扫码同步全屋节点）
+	SubShare SubShareConf `json:"sub_share,omitempty"`
+	// Schedules：按设备临时暂停上网 / 每日定时断网（家长控制与专注模式，复用 nft black_mac，零常驻内存）
+	Schedules []DevSchedule `json:"schedules,omitempty"`
 	// SQM：WAN 口 cake 整形 + cake-autorate（缺省关；单位 Mbit）
 	SQM       SQMConfig `json:"sqm"`
 	CacheFile string    `json:"cache_file"` // tmpfs，记住手动选择的节点
@@ -240,9 +249,10 @@ type WatchdogConf struct {
 type Sub struct {
 	Name      string `json:"name"`
 	URL       string `json:"url"`
-	Exit      string `json:"exit,omitempty"`    // M7 起不再使用（兼容读入，迁移时删除）
-	UA        string `json:"ua,omitempty"`      // 自定义 User-Agent（空 = 先 clash.meta，没节点再 v2rayN/6.0）
-	Auto      string `json:"auto,omitempty"`    // weekly | daily | off（默认 weekly：周一 08:00 上海时间）
+	Exit      string `json:"exit,omitempty"`       // M7 起不再使用（兼容读入，迁移时删除）
+	UA        string `json:"ua,omitempty"`         // 自定义 User-Agent（空 = 先 clash.meta，没节点再 v2rayN/6.0）
+	FetchMode string `json:"fetch_mode,omitempty"` // auto（默认，直连失败转代理）| proxy（仅走代理）| direct（仅直连）
+	Auto      string `json:"auto,omitempty"`       // weekly | daily | off（默认 weekly：周一 08:00 上海时间）
 	Updated   string `json:"updated,omitempty"` // 上次成功时间
 	Count     int    `json:"count,omitempty"`
 	LastErr   string `json:"last_error,omitempty"`
@@ -285,6 +295,22 @@ type LANProxyConf struct {
 	Password string `json:"password,omitempty"`
 }
 
+type SubShareConf struct {
+	Enabled bool   `json:"enabled"`
+	Token   string `json:"token,omitempty"`
+	Group   string `json:"group,omitempty"` // 空 = 全部节点，否则按指定策略组实际成员导出
+}
+
+type DevSchedule struct {
+	MAC        string `json:"mac"`
+	Name       string `json:"name,omitempty"`
+	PauseUntil int64  `json:"pause_until,omitempty"` // 临时暂停截止 unix 秒（0 = 未临时暂停）
+	Enabled    bool   `json:"enabled,omitempty"`     // 每日/按星期定时断网开关
+	Start      string `json:"start,omitempty"`       // HH:MM（如 22:30）
+	End        string `json:"end,omitempty"`         // HH:MM（如 07:00，支持跨午夜）
+	Days       string `json:"days,omitempty"`        // all | weekday | weekend | 逗号分隔 0-6（0=周日）
+}
+
 type Device struct {
 	Name  string `json:"name"`
 	IP    string `json:"ip"`
@@ -310,6 +336,7 @@ func (n Node) Type() string { s, _ := n.Outbound["type"].(string); return s }
 func (n Node) Detour() string { s, _ := n.Outbound["detour"].(string); return strings.TrimSpace(s) }
 
 func (c *Config) dnsOptimistic() bool { return c.DNS.Optimistic == nil || *c.DNS.Optimistic }
+func (c *Config) dnsStore() bool      { return c.DNS.StoreDNS == nil || *c.DNS.StoreDNS }
 
 // parseDNSHosts：校验并规范化自定义静态 Hosts（域名小写 -> []IP 字符串）。
 func parseDNSHosts(raw map[string]string) (map[string][]string, error) {
@@ -615,6 +642,21 @@ func (c *Config) validate() error {
 		case "weekly", "daily", "off":
 		default:
 			return fmt.Errorf("订阅 %q 的 auto 只能是 weekly/daily/off", s.Name)
+		}
+		switch s.FetchMode {
+		case "", "auto", "proxy", "direct":
+		default:
+			return fmt.Errorf("订阅 %q 的拉取方式只能是 auto/proxy/direct", s.Name)
+		}
+	}
+	for _, sc := range c.Schedules {
+		if !isMAC(sc.MAC) {
+			return fmt.Errorf("设备定时规则 MAC 无效：%q", sc.MAC)
+		}
+		if sc.Enabled {
+			if !validHHMM(sc.Start) || !validHHMM(sc.End) {
+				return fmt.Errorf("设备 %s 的定时断网时间格式无效（应为 HH:MM）", sc.MAC)
+			}
 		}
 	}
 	names := map[string]string{"direct": "builtin", "block": "builtin", probeTag: "builtin"}

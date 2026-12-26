@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type M = map[string]any
@@ -200,6 +201,10 @@ func buildSingBox(c *Config) (M, error) {
 	if c.BlockQUIC {
 		add(M{"protocol": "quic", "action": "reject"})
 	}
+	// 3c. BT / PT 流量防偷跑直连：利用嗅探直接放行 BitTorrent，避免耗尽机场月流量
+	if c.BypassBT {
+		add(M{"protocol": "bittorrent", "outbound": "direct"})
+	}
 	// 4. 固定规则（pin）：全局代理 / 设备全局时也生效，例如某些网站只走指定出口
 	for _, r := range c.Rules {
 		if !r.Disabled && r.Pin {
@@ -263,8 +268,30 @@ func buildSingBox(c *Config) (M, error) {
 	}
 
 	// ---------- DNS ----------
-	dnsServers := []any{dnsServer(tagDNSCN, c.DNS.CN[0], "")}
-	dnsServers = append(dnsServers, dnsServer(tagDNSRem, c.DNS.Foreign[0], c.DNS.Detour))
+	cnSrv := dnsServer(tagDNSCN, c.DNS.CN[0], "")
+	remSrv := dnsServer(tagDNSRem, c.DNS.Foreign[0], c.DNS.Detour)
+	var dnsServers []any
+	if h, _ := cnSrv["server"].(string); h != "" {
+		if _, err := netip.ParseAddr(h); err != nil {
+			// 国内上游是域名（如 quic://dns.alidns.com / https://dns.alidns.com/dns-query）时，自动注入无环引导 DNS
+			bootIP := "223.5.5.5"
+			for _, cand := range append(append([]string{}, c.DNS.Fallback...), c.DNS.CN...) {
+				cand = strings.TrimSpace(cand)
+				if _, err := netip.ParseAddr(cand); err == nil {
+					bootIP = cand
+					break
+				}
+			}
+			dnsServers = append(dnsServers, M{"tag": "dns-boot", "type": "udp", "server": bootIP})
+			cnSrv["domain_resolver"] = "dns-boot"
+		}
+	}
+	if h, _ := remSrv["server"].(string); h != "" && c.DNS.Detour == "" {
+		if _, err := netip.ParseAddr(h); err != nil {
+			remSrv["domain_resolver"] = tagDNSCN
+		}
+	}
+	dnsServers = append(dnsServers, cnSrv, remSrv)
 	hostsMap, _ := parseDNSHosts(c.DNS.Hosts)
 	if len(hostsMap) > 0 {
 		dnsServers = append(dnsServers, M{"tag": "dns-hosts", "type": "hosts", "predefined": hostsMap})
@@ -340,7 +367,7 @@ func buildSingBox(c *Config) (M, error) {
 	}
 	exp := M{"clash_api": clash}
 	if c.CacheFile != "" {
-		exp["cache_file"] = M{"enabled": true, "path": c.CacheFile, "store_rdrc": false}
+		exp["cache_file"] = M{"enabled": true, "path": c.CacheFile, "store_rdrc": false, "store_dns": c.dnsStore()}
 	}
 
 	sb := M{
@@ -367,7 +394,7 @@ func modeName(m string) string {
 	return "rule"
 }
 
-// dnsServer 把 "223.5.5.5" / "udp://x" / "tcp://x" / "tls://x" / "https://x/dns-query" 转成 1.12+ 新格式。
+// dnsServer 把 "223.5.5.5" / "udp://x" / "tcp://x" / "tls://x" / "https://x/dns-query" / "quic://x" / "h3://x/dns-query" 转成 1.12+ 新格式。
 func dnsServer(tag, s, detour string) M {
 	m := M{"tag": tag}
 	if !strings.Contains(s, "://") {
@@ -383,7 +410,7 @@ func dnsServer(tag, s, detour string) M {
 	if p := u.Port(); p != "" {
 		m["server_port"], _ = strconv.Atoi(p)
 	}
-	if u.Scheme == "https" && u.Path != "" && u.Path != "/dns-query" {
+	if (u.Scheme == "https" || u.Scheme == "h3") && u.Path != "" && u.Path != "/dns-query" {
 		m["path"] = u.Path
 	}
 	if detour != "" {
@@ -474,7 +501,7 @@ func buildNft(c *Config) string {
 	}
 	w("\tset guest_ip {\n\t\ttype ipv4_addr\n\t\tflags interval\n%s\t}\n", elems(collapse(guestIP)))
 	w("\tset guest_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(guestMAC))
-	w("\tset black_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(lower(c.Blacklist.MACs)))
+	w("\tset black_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(effectiveBlackMACs(c, time.Now().In(cst))))
 	if cn := cnBypassCIDRs(c); len(cn) > 0 {
 		var srcIP, srcMAC, dst []string
 		for _, d := range c.Devices {
@@ -509,9 +536,17 @@ func buildNft(c *Config) string {
 	w("\t\ttype filter hook prerouting priority mangle; policy accept;\n")
 	w("\t\tiifname != %q return\n", c.LAN.Iface)
 	w("\t\tether saddr @black_mac counter drop\n")
+	if c.BlockDoT {
+		// 拦截局域网终端私连外部 IPv6 DNS/DoT（53/853），防止绕过路由器去广告与分流
+		w("\t\tmeta nfproto ipv6 meta l4proto { tcp, udp } fib daddr type != local th dport { 53, 853 } counter drop\n")
+	}
 	w("\t\tmeta nfproto ipv6 return\n")
 	w("\t\tmeta l4proto != { tcp, udp } return\n")
 	w("\t\tfib daddr type { local, broadcast, multicast } return\n")
+	if c.BlockDoT {
+		// 拦截局域网终端直连外部 DoT（TCP/UDP 853），强制回退路由器统一加密 DNS
+		w("\t\tth dport 853 counter drop\n")
+	}
 	w("\t\tip daddr @bypass4 return\n")
 	w("\t\tudp dport @bypass_udp_port return\n")
 	w("\t\tudp sport @bypass_udp_port return\n")
