@@ -136,6 +136,7 @@ func cmdDaemon(args []string) error {
 	go d.newDeviceLoop()
 	go d.staleConnLoop()
 	go d.scheduleLoop()
+	go d.webdavLoop()
 	d.kern = newKernConns(d)
 	go d.kern.loop()
 	if !d.noWatchdog {

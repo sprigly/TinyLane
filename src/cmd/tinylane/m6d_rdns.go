@@ -61,20 +61,29 @@ type rdnsTable struct {
 	bList  []dnsBlockEnt
 
 	// 按代理节点统计的实时累计流量（跨 SIGHUP 重载保持单调，供订阅实时累加与校准）
-	outMu     sync.Mutex
-	outClosed map[string][2]int64
-	outHigh   map[string][2]int64
-	outTM     *trafficcontrol.Manager
+	outMu          sync.Mutex
+	outClosed      map[string][2]int64
+	outHigh        map[string][2]int64
+	devProxyClosed map[string][2]int64 // 来源 LAN IP → 已关闭代理连接累计 [up, down]
+	devProxyHigh   map[string][2]int64 // 来源 LAN IP → 单调高水位 [up, down]
+	outTM          *trafficcontrol.Manager
+
+	// 按北京时间自然日清零的规则命中计数（上限 512 个键，零内存泄漏）
+	rDay  string
+	rHits map[string]int64
 }
 
 func newRdnsTable(n int) *rdnsTable {
 	return &rdnsTable{
-		m:         make(map[uint32]rdnsEnt, 256),
-		cap:       n,
-		now:       func() int64 { return time.Now().Unix() },
-		bByIP:     map[string]int64{},
-		outClosed: map[string][2]int64{},
-		outHigh:   map[string][2]int64{},
+		m:              make(map[uint32]rdnsEnt, 256),
+		cap:            n,
+		now:            func() int64 { return time.Now().Unix() },
+		bByIP:          map[string]int64{},
+		outClosed:      map[string][2]int64{},
+		outHigh:        map[string][2]int64{},
+		devProxyClosed: map[string][2]int64{},
+		devProxyHigh:   map[string][2]int64{},
+		rHits:          map[string]int64{},
 	}
 }
 
@@ -238,8 +247,70 @@ func (t *rdnsTable) addClosedOut(tag string, up, dn int64) {
 	t.outMu.Unlock()
 }
 
-// attachTraffic：挂载 sing-box 内置 trafficcontrol.Manager，监听连接关闭事件并叠加活跃连接实时字节；
-// 零额外连接包装器、零内核补丁，SIGHUP 重载前调用返回的 detach 把活跃字节无损折算进 outClosed。
+func (t *rdnsTable) addClosedDevProxy(srcIP string, up, dn int64) {
+	if srcIP == "" || (up <= 0 && dn <= 0) {
+		return
+	}
+	t.outMu.Lock()
+	if len(t.devProxyClosed) < 512 || t.devProxyClosed[srcIP] != [2]int64{} {
+		cur := t.devProxyClosed[srcIP]
+		t.devProxyClosed[srcIP] = [2]int64{cur[0] + up, cur[1] + dn}
+	}
+	t.outMu.Unlock()
+}
+
+func (t *rdnsTable) noteRuleHit(ruleStr string) {
+	key := strings.TrimSpace(ruleStr)
+	if i := strings.Index(key, " => "); i >= 0 {
+		key = key[:i]
+	}
+	if len(key) > 384 {
+		key = key[:384]
+	}
+	if key == "" {
+		return
+	}
+	ts := t.now()
+	day := time.Unix(ts, 0).In(cst).Format("2006-01-02")
+	t.mu.Lock()
+	if t.rDay != day {
+		t.rDay = day
+		t.rHits = map[string]int64{}
+	}
+	if len(t.rHits) < 512 || t.rHits[key] > 0 {
+		t.rHits[key]++
+	}
+	t.mu.Unlock()
+}
+
+func (t *rdnsTable) ruleHitsSnap() map[string]int64 {
+	day := time.Unix(t.now(), 0).In(cst).Format("2006-01-02")
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.rDay != day {
+		t.rDay = day
+		t.rHits = map[string]int64{}
+	}
+	out := make(map[string]int64, len(t.rHits))
+	for k, v := range t.rHits {
+		out[k] = v
+	}
+	return out
+}
+
+func mdSourceIP(md *trafficcontrol.TrackerMetadata) string {
+	if md == nil || !md.Metadata.Source.Addr.IsValid() {
+		return ""
+	}
+	a := md.Metadata.Source.Addr.Unmap()
+	if !a.Is4() {
+		return ""
+	}
+	return a.String()
+}
+
+// attachTraffic：挂载 sing-box 内置 trafficcontrol.Manager，监听连接开闭事件并叠加活跃连接实时字节；
+// 同时统计每节点流量、每设备代理流量与每日规则命中次数，零内核补丁。
 func (t *rdnsTable) attachTraffic(ctx context.Context, tm *trafficcontrol.Manager) func() {
 	if t == nil || tm == nil {
 		return func() {}
@@ -250,10 +321,19 @@ func (t *rdnsTable) attachTraffic(ctx context.Context, tm *trafficcontrol.Manage
 	sub, done, err := tm.SubscribeEvents()
 	stopped := make(chan struct{})
 	consume := func(ev trafficcontrol.ConnectionEvent) {
-		if ev.Type != trafficcontrol.ConnectionEventClosed || ev.Metadata == nil {
+		if ev.Metadata == nil {
 			return
 		}
 		md := ev.Metadata
+		if ev.Type == trafficcontrol.ConnectionEventNew {
+			if md.Outbound != probeTag && md.Rule != nil {
+				t.noteRuleHit(md.Rule.String())
+			}
+			return
+		}
+		if ev.Type != trafficcontrol.ConnectionEventClosed {
+			return
+		}
 		if !trackableOutbound(md.Outbound, md.OutboundType) {
 			return
 		}
@@ -265,6 +345,9 @@ func (t *rdnsTable) attachTraffic(ctx context.Context, tm *trafficcontrol.Manage
 			dn = md.Download.Load()
 		}
 		t.addClosedOut(md.Outbound, up, dn)
+		if src := mdSourceIP(md); src != "" {
+			t.addClosedDevProxy(src, up, dn)
+		}
 	}
 	if err == nil {
 		go func() {
@@ -314,11 +397,19 @@ func (t *rdnsTable) attachTraffic(ctx context.Context, tm *trafficcontrol.Manage
 				if up > 0 || dn > 0 {
 					cur := t.outClosed[md.Outbound]
 					t.outClosed[md.Outbound] = [2]int64{cur[0] + up, cur[1] + dn}
+					if src := mdSourceIP(md); src != "" && (len(t.devProxyClosed) < 512 || t.devProxyClosed[src] != [2]int64{}) {
+						dc := t.devProxyClosed[src]
+						t.devProxyClosed[src] = [2]int64{dc[0] + up, dc[1] + dn}
+					}
 				}
 			}
 			for tag, h := range t.outHigh {
 				cur := t.outClosed[tag]
 				t.outClosed[tag] = [2]int64{max64(cur[0], h[0]), max64(cur[1], h[1])}
+			}
+			for src, h := range t.devProxyHigh {
+				cur := t.devProxyClosed[src]
+				t.devProxyClosed[src] = [2]int64{max64(cur[0], h[0]), max64(cur[1], h[1])}
 			}
 			if t.outTM == tm {
 				t.outTM = nil
@@ -326,6 +417,55 @@ func (t *rdnsTable) attachTraffic(ctx context.Context, tm *trafficcontrol.Manage
 			t.outMu.Unlock()
 		})
 	}
+}
+
+func (t *rdnsTable) devProxySnap() map[string][2]int64 {
+	t.outMu.Lock()
+	defer t.outMu.Unlock()
+	out := make(map[string][2]int64, len(t.devProxyClosed)+len(t.devProxyHigh))
+	for ip, v := range t.devProxyClosed {
+		out[ip] = v
+	}
+	if t.outTM != nil {
+		for _, md := range t.outTM.Connections() {
+			if md == nil || !trackableOutbound(md.Outbound, md.OutboundType) {
+				continue
+			}
+			src := mdSourceIP(md)
+			if src == "" {
+				continue
+			}
+			var up, dn int64
+			if md.Upload != nil {
+				up = md.Upload.Load()
+			}
+			if md.Download != nil {
+				dn = md.Download.Load()
+			}
+			if up > 0 || dn > 0 {
+				cur := out[src]
+				out[src] = [2]int64{cur[0] + up, cur[1] + dn}
+			}
+		}
+	}
+	for ip, v := range out {
+		if h, ok := t.devProxyHigh[ip]; ok {
+			if v[0] < h[0] {
+				v[0] = h[0]
+			}
+			if v[1] < h[1] {
+				v[1] = h[1]
+			}
+		}
+		t.devProxyHigh[ip] = v
+		out[ip] = v
+	}
+	for ip, h := range t.devProxyHigh {
+		if _, ok := out[ip]; !ok {
+			out[ip] = h
+		}
+	}
+	return out
 }
 
 func (t *rdnsTable) outTrafficSnap() map[string][2]int64 {
@@ -410,6 +550,20 @@ func (t *rdnsTable) serve(l net.Listener) {
 					w.Flush()
 					return
 				}
+				if ln == "!DEV_PROXY" {
+					b, _ := json.Marshal(t.devProxySnap())
+					w.Write(b)
+					w.WriteByte('\n')
+					w.Flush()
+					return
+				}
+				if ln == "!RULE_HITS" {
+					b, _ := json.Marshal(t.ruleHitsSnap())
+					w.Write(b)
+					w.WriteByte('\n')
+					w.Flush()
+					return
+				}
 				n++
 				if ip, ok := ip4([]byte(ln)); ok {
 					if name, ok := t.get(ip); ok {
@@ -476,6 +630,50 @@ func rdnsOutTraffic(sock string) map[string][2]int64 {
 		return nil
 	}
 	out := map[string][2]int64{}
+	if err := json.Unmarshal(sc.Bytes(), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func rdnsDevProxy(sock string) map[string][2]int64 {
+	c, err := net.DialTimeout("unix", sock, 600*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	if _, err := c.Write([]byte("!DEV_PROXY\n")); err != nil {
+		return nil
+	}
+	sc := bufio.NewScanner(c)
+	sc.Buffer(make([]byte, 4096), 256*1024)
+	if !sc.Scan() {
+		return nil
+	}
+	out := map[string][2]int64{}
+	if err := json.Unmarshal(sc.Bytes(), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func rdnsRuleHits(sock string) map[string]int64 {
+	c, err := net.DialTimeout("unix", sock, 600*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	if _, err := c.Write([]byte("!RULE_HITS\n")); err != nil {
+		return nil
+	}
+	sc := bufio.NewScanner(c)
+	sc.Buffer(make([]byte, 4096), 256*1024)
+	if !sc.Scan() {
+		return nil
+	}
+	out := map[string]int64{}
 	if err := json.Unmarshal(sc.Bytes(), &out); err != nil {
 		return nil
 	}

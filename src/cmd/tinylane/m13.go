@@ -366,7 +366,7 @@ func diffSnapSummary(snapRaw, curRaw []byte) []string {
 	if !eq("dns") {
 		out = append(out, "DNS 设置")
 	}
-	for _, k := range []string{"kernel_cn_bypass", "cn_bypass_exclude", "lan_proxy", "block_quic", "bypass_bt", "block_dot", "sqm"} {
+	for _, k := range []string{"kernel_cn_bypass", "cn_bypass_exclude", "cn_bypass_include", "bypass_tailscale", "block_ipv6_leak", "hy2_default_up_mbps", "hy2_default_down_mbps", "lan_proxy", "block_quic", "bypass_bt", "block_dot", "sqm"} {
 		if !eq(k) {
 			out = append(out, "网络优化")
 			break

@@ -404,6 +404,29 @@ func linkToClash(link string) (map[string]any, error) {
 				p[k] = v
 			}
 		}
+	case "snell":
+		p["type"] = "snell"
+		p["psk"] = pass
+		if v := q.Get("version"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				p["version"] = n
+			}
+		}
+		if uk := q.Get("userkey"); uk != "" {
+			p["userkey"] = uk
+		}
+		if m := firstNonEmpty(q.Get("obfs"), q.Get("obfs_mode"), q.Get("obfs-mode")); m != "" {
+			p["obfs_mode"] = m
+		}
+		if h := firstNonEmpty(q.Get("obfs-host"), q.Get("obfs_host"), q.Get("host")); h != "" {
+			p["obfs_host"] = h
+		}
+		if m := q.Get("mode"); m != "" {
+			p["mode"] = m
+		}
+		if r := strings.ToLower(q.Get("reuse")); r == "1" || r == "true" {
+			p["reuse"] = true
+		}
 	case "tuic":
 		p["type"] = "tuic"
 		p["uuid"] = u.User.Username()

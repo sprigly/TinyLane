@@ -36,10 +36,25 @@ func buildAcctNft(c *Config) string {
 	return b.String()
 }
 
+type acctHistDay struct {
+	Day   string              `json:"day"`
+	Tot   map[string][2]int64 `json:"tot"`             // key（MAC 或 IP）→ 该日 上/下 总字节
+	Proxy map[string][2]int64 `json:"proxy,omitempty"` // key（MAC 或 IP）→ 该日代理 上/下 字节
+}
+
+type devDayStat struct {
+	Day   string `json:"day"`   // MM-DD
+	Total int64  `json:"total"` // 当日总字节（上+下）
+	Proxy int64  `json:"proxy"` // 当日代理字节（上+下）
+}
+
 type acctDay struct {
-	Day  string              `json:"day"`
-	Tot  map[string][2]int64 `json:"tot"` // key（MAC 或 IP）→ 今日 上/下 字节
-	Last map[string][2]int64 `json:"-"`   // IP → 上次计数
+	Day       string              `json:"day"`
+	Tot       map[string][2]int64 `json:"tot"`             // key（MAC 或 IP）→ 今日 上/下 字节
+	Proxy     map[string][2]int64 `json:"proxy,omitempty"` // key（MAC 或 IP）→ 今日代理 上/下 字节
+	Hist      []acctHistDay       `json:"hist,omitempty"`  // 最近 6 天历史汇总（连同今日共 7 天）
+	Last      map[string][2]int64 `json:"-"`               // IP → 上次 nft 计数
+	LastProxy map[string][2]int64 `json:"-"`               // IP → 上次代理计数
 }
 
 type Acct struct {
@@ -82,14 +97,49 @@ func (d *Daemon) runScriptOut(script, arg string, env []string, timeout time.Dur
 
 func newAcct(d *Daemon) *Acct {
 	a := &Acct{d: d, rate: map[string][2]int64{}}
-	a.day = acctDay{Day: time.Now().In(cst).Format("2006-01-02"), Tot: map[string][2]int64{}, Last: map[string][2]int64{}}
+	today := time.Now().In(cst).Format("2006-01-02")
+	a.day = acctDay{Day: today, Tot: map[string][2]int64{}, Proxy: map[string][2]int64{}, Last: map[string][2]int64{}, LastProxy: map[string][2]int64{}}
 	if b, err := os.ReadFile(filepath.Join(d.workDir, "acct.json")); err == nil {
 		var x acctDay
-		if json.Unmarshal(b, &x) == nil && x.Day == a.day.Day && x.Tot != nil {
-			a.day.Tot = x.Tot
+		if json.Unmarshal(b, &x) == nil {
+			a.day.Hist = pruneAcctHist(x.Hist, today)
+			if x.Day == today {
+				if x.Tot != nil {
+					a.day.Tot = x.Tot
+				}
+				if x.Proxy != nil {
+					a.day.Proxy = x.Proxy
+				}
+			} else if x.Day != "" && len(x.Tot) > 0 {
+				a.day.Hist = appendAcctHist(a.day.Hist, acctHistDay{Day: x.Day, Tot: x.Tot, Proxy: x.Proxy}, today)
+			}
 		}
 	}
 	return a
+}
+
+func pruneAcctHist(h []acctHistDay, today string) []acctHistDay {
+	var out []acctHistDay
+	seen := map[string]bool{}
+	for _, x := range h {
+		if x.Day == "" || x.Day >= today || seen[x.Day] {
+			continue
+		}
+		seen[x.Day] = true
+		out = append(out, x)
+	}
+	if len(out) > 6 {
+		out = out[len(out)-6:]
+	}
+	return out
+}
+
+func appendAcctHist(h []acctHistDay, entry acctHistDay, today string) []acctHistDay {
+	if entry.Day == "" || entry.Day >= today {
+		return pruneAcctHist(h, today)
+	}
+	h = append(h, entry)
+	return pruneAcctHist(h, today)
 }
 
 func (a *Acct) setup() error {
@@ -139,10 +189,20 @@ func (a *Acct) poll() {
 		return
 	}
 	up, down := parseAcctSet(string(out), "up4"), parseAcctSet(string(out), "down4")
+	devPx := rdnsDevProxy(filepath.Join(a.d.workDir, rdnsSock))
 	day := now.In(cst).Format("2006-01-02")
 	rolled := day != a.day.Day
 	if rolled {
-		a.day.Day, a.day.Tot = day, map[string][2]int64{}
+		if a.day.Day != "" && len(a.day.Tot) > 0 {
+			a.day.Hist = appendAcctHist(a.day.Hist, acctHistDay{Day: a.day.Day, Tot: a.day.Tot, Proxy: a.day.Proxy}, day)
+		}
+		a.day.Day, a.day.Tot, a.day.Proxy = day, map[string][2]int64{}, map[string][2]int64{}
+	}
+	if a.day.Proxy == nil {
+		a.day.Proxy = map[string][2]int64{}
+	}
+	if a.day.LastProxy == nil {
+		a.day.LastProxy = map[string][2]int64{}
 	}
 	dt := now.Sub(a.at).Seconds()
 	keyOf := a.keyMap()
@@ -158,6 +218,11 @@ func (a *Acct) poll() {
 		for ip := range a.day.Last {
 			if !ips[ip] {
 				delete(a.day.Last, ip)
+			}
+		}
+		for ip := range a.day.LastProxy {
+			if _, ok := devPx[ip]; !ok {
+				delete(a.day.LastProxy, ip)
 			}
 		}
 	}
@@ -185,6 +250,37 @@ func (a *Acct) poll() {
 		a.day.Tot[k] = [2]int64{t[0] + du, t[1] + dd}
 		if had && dt > 0.5 {
 			newRate[ip] = [2]int64{int64(float64(du) / dt), int64(float64(dd) / dt)}
+		}
+	}
+	for ip, cur := range devPx {
+		prev, had := a.day.LastProxy[ip]
+		var pu, pd int64
+		if had {
+			pu, pd = cur[0]-prev[0], cur[1]-prev[1]
+			if pu < 0 {
+				pu = cur[0]
+			}
+			if pd < 0 {
+				pd = cur[1]
+			}
+		} else if a.ok {
+			pu, pd = cur[0], cur[1]
+		}
+		a.day.LastProxy[ip] = cur
+		if pu > 0 || pd > 0 {
+			k := keyOf(ip)
+			p := a.day.Proxy[k]
+			p = [2]int64{p[0] + pu, p[1] + pd}
+			// 代理累计不超过总计（防跨周期边界微差）
+			if tot := a.day.Tot[k]; tot != [2]int64{} {
+				if p[0] > tot[0] {
+					p[0] = tot[0]
+				}
+				if p[1] > tot[1] {
+					p[1] = tot[1]
+				}
+			}
+			a.day.Proxy[k] = p
 		}
 	}
 	a.rate, a.at, a.ok, a.err = newRate, now, true, ""
@@ -223,21 +319,91 @@ func (a *Acct) saveLocked() {
 
 // lookup：给面板的设备卡（今日 上/下、实时 上/下）
 func (a *Acct) lookup(mac, ip string) (today [2]int64, rate [2]int64) {
+	today, _, rate, _ = a.lookupEx(mac, ip)
+	return
+}
+
+// lookupEx：返回设备今日总流量、今日代理流量、实时速率、以及最近 7 天每日汇总（含今日）。
+func (a *Acct) lookupEx(mac, ip string) (today [2]int64, proxy [2]int64, rate [2]int64, hist7 []devDayStat) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if mac != "" {
-		today = a.day.Tot[strings.ToLower(mac)]
+	lm := strings.ToLower(strings.TrimSpace(mac))
+	pick := func(m map[string][2]int64) [2]int64 {
+		if m == nil {
+			return [2]int64{}
+		}
+		if lm != "" {
+			if v := m[lm]; v != [2]int64{} {
+				return v
+			}
+		}
+		if ip != "" {
+			return m[ip]
+		}
+		return [2]int64{}
 	}
-	if today == [2]int64{} && ip != "" {
-		today = a.day.Tot[ip]
+	today = pick(a.day.Tot)
+	proxy = pick(a.day.Proxy)
+	if proxy[0] > today[0] {
+		proxy[0] = today[0]
+	}
+	if proxy[1] > today[1] {
+		proxy[1] = today[1]
 	}
 	if ip != "" {
 		rate = a.rate[ip]
 	}
+	byDay := make(map[string]devDayStat, 7)
+	for _, h := range a.day.Hist {
+		tv := pick(h.Tot)
+		pv := pick(h.Proxy)
+		tot := tv[0] + tv[1]
+		px := pv[0] + pv[1]
+		if px > tot {
+			px = tot
+		}
+		byDay[h.Day] = devDayStat{Day: shortMMDD(h.Day), Total: tot, Proxy: px}
+	}
+	totToday := today[0] + today[1]
+	pxToday := proxy[0] + proxy[1]
+	if pxToday > totToday {
+		pxToday = totToday
+	}
+	if a.day.Day != "" {
+		byDay[a.day.Day] = devDayStat{Day: shortMMDD(a.day.Day), Total: totToday, Proxy: pxToday}
+	}
+	// 始终输出最近 7 天（含今日，缺天补 0）
+	base := time.Now().In(cst)
+	if t, err := time.ParseInLocation("2006-01-02", a.day.Day, cst); err == nil {
+		base = t
+	}
+	hist7 = make([]devDayStat, 0, 7)
+	hasAny := false
+	for i := 6; i >= 0; i-- {
+		dstr := base.AddDate(0, 0, -i).Format("2006-01-02")
+		st, ok := byDay[dstr]
+		if !ok {
+			st = devDayStat{Day: shortMMDD(dstr)}
+		}
+		if st.Total > 0 {
+			hasAny = true
+		}
+		hist7 = append(hist7, st)
+	}
+	if !hasAny {
+		hist7 = nil
+	}
 	return
+}
+
+func shortMMDD(day string) string {
+	if len(day) >= 10 {
+		return day[5:10]
+	}
+	return day
 }
 
 func (a *Acct) status() map[string]any {

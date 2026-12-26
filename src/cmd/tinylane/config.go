@@ -70,6 +70,7 @@ type Config struct {
 		Fallback      []string          `json:"fallback"`                 // tinylane 停止后 dnsmasq 改回的上游
 		Optimistic    *bool             `json:"optimistic,omitempty"`     // DNS 乐观缓存（默认开，TTL 过期 0ms 返回并后台异步刷新）
 		StoreDNS      *bool             `json:"store_dns,omitempty"`      // DNS 缓存持久化到 cache_file（默认开，热重载保留缓存不写闪存）
+		StrictNoLeak  *bool             `json:"strict_no_leak,omitempty"` // 严格防 DNS 泄露（默认开：非国内域名不再先发 dns-cn 试探，直接走国外加密 DNS）
 		CacheCapacity int               `json:"cache_capacity,omitempty"` // DNS 缓存条数上限（默认 2048，-1 不限）
 		Hosts         map[string]string `json:"hosts,omitempty"`          // 自定义静态 Hosts（域名 -> IP，多个 IP 用逗号/空格分隔）
 	} `json:"dns"`
@@ -101,8 +102,19 @@ type Config struct {
 	BypassBT bool `json:"bypass_bt,omitempty"`
 	// BlockDoT：在 nft 层拦截局域网终端直连公网 TCP/UDP 853（DoT）与 IPv6 53/853，防止 DNS 抢答与绕过去广告
 	BlockDoT bool `json:"block_dot,omitempty"`
+	// BlockIPv6Leak：在 nft forward 层拦截非访客/非直连设备发往公网 2000::/3 的 IPv6 出站（默认开），杜绝「IPv4 在美国、IPv6 露中国」
+	BlockIPv6Leak *bool `json:"block_ipv6_leak,omitempty"`
 	// CNBypassExclude：核内直连排除段（跳过 nft @cn4 与 geoip-cn 直连，用于修复被误判的海外云段如腾讯云海外 43.168.0.0/14）
 	CNBypassExclude []string `json:"cn_bypass_exclude,omitempty"`
+	// CNBypassInclude：核内直连追加段（并入 nft @cn4 与直连规则，用于补齐未入 geoip-cn 的国内云段如阿里云国内 8.134/8.140）
+	CNBypassInclude []string `json:"cn_bypass_include,omitempty"`
+	// BypassTailscale：一键避让 Tailscale / ZeroTier 异地组网（放行 100.64.0.0/10、UDP 41641/9993 与 *.ts.net，防回环断连）
+	BypassTailscale bool `json:"bypass_tailscale,omitempty"`
+	// Hy2DefaultUpMbps / Hy2DefaultDownMbps：Hysteria2 全局默认上下行带宽兜底（仅在节点未填写时注入，订阅同步不覆盖，保 Brutal 拥塞控制）
+	Hy2DefaultUpMbps   int `json:"hy2_default_up_mbps,omitempty"`
+	Hy2DefaultDownMbps int `json:"hy2_default_down_mbps,omitempty"`
+	// WebDAV：云端加密备份与恢复（纯 Go HTTP + AES-256-GCM，支持坚果云 / Alist / Nextcloud / 群晖）
+	WebDAV WebDAVConf `json:"webdav,omitempty"`
 	// LANProxy：面向局域网的 HTTP/SOCKS5 混合代理入站（严格绑定到 LAN IP，绝不监听 0.0.0.0）
 	LANProxy LANProxyConf `json:"lan_proxy,omitempty"`
 	// SubShare：路由器聚合订阅下发（带独立随机 Token，严格走 LAN 监听，手机/电脑扫码同步全屋节点）
@@ -335,8 +347,10 @@ func (n Node) Type() string { s, _ := n.Outbound["type"].(string); return s }
 
 func (n Node) Detour() string { s, _ := n.Outbound["detour"].(string); return strings.TrimSpace(s) }
 
-func (c *Config) dnsOptimistic() bool { return c.DNS.Optimistic == nil || *c.DNS.Optimistic }
-func (c *Config) dnsStore() bool      { return c.DNS.StoreDNS == nil || *c.DNS.StoreDNS }
+func (c *Config) dnsOptimistic() bool   { return c.DNS.Optimistic == nil || *c.DNS.Optimistic }
+func (c *Config) dnsStore() bool        { return c.DNS.StoreDNS == nil || *c.DNS.StoreDNS }
+func (c *Config) dnsStrictNoLeak() bool { return c.DNS.StrictNoLeak == nil || *c.DNS.StrictNoLeak }
+func (c *Config) blockIPv6Leak() bool   { return c.BlockIPv6Leak == nil || *c.BlockIPv6Leak }
 
 // parseDNSHosts：校验并规范化自定义静态 Hosts（域名小写 -> []IP 字符串）。
 func parseDNSHosts(raw map[string]string) (map[string][]string, error) {
@@ -372,15 +386,31 @@ func parseDNSHosts(raw map[string]string) (map[string][]string, error) {
 type Group struct {
 	Name    string   `json:"name"`
 	Label   string   `json:"label,omitempty"` // 面板显示名（只影响显示；name 是内核里的组 tag，规则/设备都按 name 引用）
-	Type    string   `json:"type"`            // select（手动）| failover（看门狗按顺序故障切换）
+	Type    string   `json:"type"`            // select（手动）| failover（看门狗按顺序故障切换）| urltest（自动测速选最快）
 	Members []string `json:"members"`         // 手选成员，有序：第一个 = 默认
 	// M7 通用成员规则：Filter = 名称含这些关键词的节点自动加入（| 分隔，或 /正则/）；Exclude = 名称含这些的一律排除（对手选也生效）
 	Filter  string `json:"filter,omitempty"`
 	Exclude string `json:"exclude,omitempty"`
 	// Strict：断网保护——组里没有可用节点时不回落直连
 	Strict bool `json:"strict,omitempty"`
+	// URLTest 参数（仅 type=urltest 时生效）
+	URL       string `json:"url,omitempty"`
+	Interval  string `json:"interval,omitempty"`  // 测速间隔（默认 5m）
+	Tolerance int    `json:"tolerance,omitempty"` // 延迟防抖容差 ms（默认 50）
 	// Forbid：M6 及以前的「禁止 exit:<出口>」，M7 起不再生效（兼容读入，迁移时转成 strict 并删除）
 	Forbid []string `json:"forbid,omitempty"`
+}
+
+type WebDAVConf struct {
+	URL       string `json:"url,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
+	EncKey    string `json:"enc_key,omitempty"`    // 定时加密备份口令（仅保存在本地配置，API 永不明文下发）
+	Dir       string `json:"dir,omitempty"`        // 远端目录，默认 tinylane-backup
+	AutoDaily bool   `json:"auto_daily,omitempty"` // 每天 04:15 自动加密备份
+	Keep      int    `json:"keep,omitempty"`       // 最多保留远端份数（默认 10）
+	LastAt    int64  `json:"last_at,omitempty"`
+	LastErr   string `json:"last_err,omitempty"`
 }
 
 type Rule struct {
@@ -674,8 +704,18 @@ func (c *Config) validate() error {
 			return fmt.Errorf("名称重复：%q", g.Name)
 		}
 		names[g.Name] = "group"
-		if g.Type != "select" && g.Type != "failover" {
-			return fmt.Errorf("组 %q：type 只能是 select / failover", g.Name)
+		if g.Type != "select" && g.Type != "failover" && g.Type != "urltest" {
+			return fmt.Errorf("组 %q：type 只能是 select / failover / urltest", g.Name)
+		}
+		if g.Type == "urltest" {
+			if iv := strings.TrimSpace(g.Interval); iv != "" {
+				if d, err := time.ParseDuration(iv); err != nil || d < 30*time.Second || d > 24*time.Hour {
+					return fmt.Errorf("组 %q：测速间隔 %q 无效（建议 1m–60m）", g.Name, iv)
+				}
+			}
+			if g.Tolerance < 0 || g.Tolerance > 2000 {
+				return fmt.Errorf("组 %q：容差需在 0–2000 ms 之间", g.Name)
+			}
 		}
 		if g.Name == "" || len(g.Name) > 64 {
 			return fmt.Errorf("组名称无效：%q", g.Name)
@@ -777,10 +817,13 @@ func (c *Config) validate() error {
 			}
 		}
 	}
-	for _, s := range append(append(append([]string{}, c.Guest.IPs...), c.AlwaysBypass.CIDR...), c.LAN.CIDR...) {
+	for _, s := range append(append(append(append(append([]string{}, c.Guest.IPs...), c.AlwaysBypass.CIDR...), c.LAN.CIDR...), c.CNBypassExclude...), c.CNBypassInclude...) {
 		if _, err := parsePrefix(s); err != nil {
 			return err
 		}
+	}
+	if c.Hy2DefaultUpMbps < 0 || c.Hy2DefaultUpMbps > 10000 || c.Hy2DefaultDownMbps < 0 || c.Hy2DefaultDownMbps > 10000 {
+		return fmt.Errorf("Hysteria2 默认带宽需在 0–10000 Mbps 之间")
 	}
 	for _, m := range append(append([]string{}, c.Guest.MACs...), c.Blacklist.MACs...) {
 		if !isMAC(m) {

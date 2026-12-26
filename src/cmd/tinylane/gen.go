@@ -74,11 +74,20 @@ func buildSingBox(c *Config) (M, error) {
 			endpoints = append(endpoints, ob)
 			continue
 		}
-		if n.Type() == "hysteria2" && n.mtuFix() {
-			// QUICOptions 在 sing-box 1.14 中内嵌（flatten）在 hysteria2 出站顶层：
-			// option/hysteria2.go Hysteria2OutboundOptions{ ... QUICOptions ... }
-			ob["initial_packet_size"] = c.HY2MTUFix.InitialPacketSize
-			ob["disable_path_mtu_discovery"] = c.HY2MTUFix.DisablePMTUD
+		if n.Type() == "hysteria2" {
+			if n.mtuFix() {
+				// QUICOptions 在 sing-box 1.14 中内嵌（flatten）在 hysteria2 出站顶层：
+				// option/hysteria2.go Hysteria2OutboundOptions{ ... QUICOptions ... }
+				ob["initial_packet_size"] = c.HY2MTUFix.InitialPacketSize
+				ob["disable_path_mtu_discovery"] = c.HY2MTUFix.DisablePMTUD
+			}
+			// 全局默认上下行带宽兜底：仅在节点未填写时补全，订阅更新不覆盖，保证 Brutal 拥塞控制生效
+			if c.Hy2DefaultUpMbps > 0 && obInt(ob, "up_mbps") <= 0 {
+				ob["up_mbps"] = c.Hy2DefaultUpMbps
+			}
+			if c.Hy2DefaultDownMbps > 0 && obInt(ob, "down_mbps") <= 0 {
+				ob["down_mbps"] = c.Hy2DefaultDownMbps
+			}
 		}
 		// 节点域名一律用国内 DNS 直连解析，不依赖 dnsmasq（避免环路）；
 		// 链式落地节点（含 detour）交由前置代理解析目标域名，避免落地域名在国内被污染。
@@ -91,6 +100,30 @@ func buildSingBox(c *Config) (M, error) {
 	}
 	for _, g := range c.Groups {
 		obs, def := selectorOutbounds(c, g) // M7：手选 + 名称筛选 − 排除；空组 → block（断网保护）/ direct
+		if g.Type == "urltest" && len(c.members(g.Name)) > 0 {
+			iv := strings.TrimSpace(g.Interval)
+			if iv == "" {
+				iv = "5m"
+			}
+			tol := g.Tolerance
+			if tol <= 0 {
+				tol = 50
+			}
+			u := strings.TrimSpace(g.URL)
+			if u == "" {
+				u = "https://www.gstatic.com/generate_204"
+			}
+			outbounds = append(outbounds, M{
+				"type":                        "urltest",
+				"tag":                         g.Name,
+				"outbounds":                   obs,
+				"url":                         u,
+				"interval":                    iv,
+				"tolerance":                   tol,
+				"interrupt_exist_connections": false,
+			})
+			continue
+		}
 		outbounds = append(outbounds, M{
 			"type":                        "selector",
 			"tag":                         g.Name,
@@ -162,39 +195,66 @@ func buildSingBox(c *Config) (M, error) {
 	add(M{"ip_is_private": true, "outbound": "direct"})
 	add(M{"ip_cidr": append(append([]string{}, c.AlwaysBypass.CIDR...), c.LAN.CIDR...), "outbound": "direct"})
 	add(M{"domain_suffix": []string{"lan", "local", "localhost"}, "outbound": "direct"})
+	// 1b. 异地组网避让（Tailscale / ZeroTier）：在全局代理与单设备策略之前直连放行，防回环断连
+	if c.BypassTailscale {
+		add(M{"ip_cidr": []string{"100.64.0.0/10"}, "outbound": "direct"})
+		add(M{"domain_suffix": []string{"ts.net", "tailscale.com", "tailscale.io"}, "outbound": "direct"})
+	}
 	// 2. 访客 → 直连（nft 层也已绕过，这里是双保险）
+	needNeighbor := c.FindNeighbor
 	if c.Guest.DirectOnly && (len(c.Guest.IPs) > 0 || len(c.Guest.MACs) > 0) {
 		if len(c.Guest.IPs) > 0 {
 			add(M{"source_ip_cidr": c.Guest.IPs, "outbound": "direct"})
 		}
 		if len(c.Guest.MACs) > 0 {
 			add(M{"source_mac_address": lower(c.Guest.MACs), "outbound": "direct"})
+			needNeighbor = true
 		}
 	}
-	// 3. 按设备覆盖（直连）+ 全局直连模式
-	var devDirect []string
-	devGlobal := map[string][]string{}
-	devIntl := map[string][]string{} // 设备=国外走某组：国内照常直连，其余走指定组
+	// 3. 按设备覆盖（优先按 MAC 绑定防 DHCP 换 IP 漂移；无 MAC 时回落 IP）+ 全局直连模式
+	var devDirectIP, devDirectMAC []string
+	devGlobalIP, devGlobalMAC := map[string][]string{}, map[string][]string{}
+	devIntlIP, devIntlMAC := map[string][]string{}, map[string][]string{} // 设备=国外走某组：国内照常直连，其余走指定组
 	for _, d := range c.Devices {
+		mac := strings.ToLower(strings.TrimSpace(d.MAC))
+		useMAC := isMAC(mac)
+		if useMAC {
+			needNeighbor = true
+		}
 		switch d.Mode {
 		case "intl":
 			g := d.Group
 			if g == "" {
 				g = c.MainGroup
 			}
-			devIntl[g] = append(devIntl[g], d.IP)
+			if useMAC {
+				devIntlMAC[g] = append(devIntlMAC[g], mac)
+			} else if d.IP != "" {
+				devIntlIP[g] = append(devIntlIP[g], d.IP)
+			}
 		case "direct":
-			devDirect = append(devDirect, d.IP)
+			if useMAC {
+				devDirectMAC = append(devDirectMAC, mac)
+			} else if d.IP != "" {
+				devDirectIP = append(devDirectIP, d.IP)
+			}
 		case "global":
 			g := d.Group
 			if g == "" {
 				g = c.GlobalGroup
 			}
-			devGlobal[g] = append(devGlobal[g], d.IP)
+			if useMAC {
+				devGlobalMAC[g] = append(devGlobalMAC[g], mac)
+			} else if d.IP != "" {
+				devGlobalIP[g] = append(devGlobalIP[g], d.IP)
+			}
 		}
 	}
-	if len(devDirect) > 0 {
-		add(M{"source_ip_cidr": devDirect, "outbound": "direct"})
+	if len(devDirectMAC) > 0 {
+		add(M{"source_mac_address": uniq(devDirectMAC), "outbound": "direct"})
+	}
+	if len(devDirectIP) > 0 {
+		add(M{"source_ip_cidr": uniq(devDirectIP), "outbound": "direct"})
 	}
 	add(M{"clash_mode": "direct", "outbound": "direct"})
 	// 3b. 屏蔽 QUIC（UDP 443）：仅对经代理内核的非直连流量生效（国内 IP 已由内核 cn4 绕过），强制回退 TCP 代理
@@ -212,8 +272,11 @@ func buildSingBox(c *Config) (M, error) {
 		}
 	}
 	// 5. 设备=全局代理 + 全局代理模式（clash_api 可热切换模式）
-	for _, g := range sortedKeys(devGlobal) {
-		add(M{"source_ip_cidr": devGlobal[g], "outbound": g})
+	for _, g := range sortedKeys(devGlobalMAC) {
+		add(M{"source_mac_address": uniq(devGlobalMAC[g]), "outbound": g})
+	}
+	for _, g := range sortedKeys(devGlobalIP) {
+		add(M{"source_ip_cidr": uniq(devGlobalIP[g]), "outbound": g})
 	}
 	add(M{"clash_mode": "global", "outbound": c.GlobalGroup})
 	// 6. 其余自定义规则
@@ -244,17 +307,27 @@ func buildSingBox(c *Config) (M, error) {
 	if len(mixedTags) > 0 {
 		add(M{"inbound": mixedTags, "action": "resolve", "strategy": "ipv4_only"})
 	}
+	if len(c.CNBypassInclude) > 0 {
+		// 追加未收录进 geoip-cn 的国内云段（如阿里云国内 8.134/8.140）直接走直连
+		add(M{"ip_cidr": c.CNBypassInclude, "outbound": "direct"})
+	}
 	if len(c.CNBypassExclude) > 0 {
 		// 排除被误判进 geoip-cn 的海外云段（如腾讯云海外 43.168.0.0/14）：跳过 geoip-cn 直连，走设备国外组或默认主组
-		for _, g := range sortedKeys(devIntl) {
-			add(M{"source_ip_cidr": devIntl[g], "ip_cidr": c.CNBypassExclude, "outbound": g})
+		for _, g := range sortedKeys(devIntlMAC) {
+			add(M{"source_mac_address": uniq(devIntlMAC[g]), "ip_cidr": c.CNBypassExclude, "outbound": g})
+		}
+		for _, g := range sortedKeys(devIntlIP) {
+			add(M{"source_ip_cidr": uniq(devIntlIP[g]), "ip_cidr": c.CNBypassExclude, "outbound": g})
 		}
 		add(M{"ip_cidr": c.CNBypassExclude, "outbound": c.MainGroup})
 	}
 	add(M{"rule_set": []string{rsIP}, "outbound": "direct"})
 	// 8. 设备=国外走某组：排在国内直连之后、默认出口之前（nft 层不进 nobypass_src，国内 IP 照常内核直连）
-	for _, g := range sortedKeys(devIntl) {
-		add(M{"source_ip_cidr": devIntl[g], "outbound": g})
+	for _, g := range sortedKeys(devIntlMAC) {
+		add(M{"source_mac_address": uniq(devIntlMAC[g]), "outbound": g})
+	}
+	for _, g := range sortedKeys(devIntlIP) {
+		add(M{"source_ip_cidr": uniq(devIntlIP[g]), "outbound": g})
 	}
 
 	route := M{
@@ -263,7 +336,7 @@ func buildSingBox(c *Config) (M, error) {
 		"final":                   c.MainGroup,
 		"default_domain_resolver": M{"server": tagDNSCN, "strategy": "ipv4_only"},
 	}
-	if c.FindNeighbor {
+	if needNeighbor {
 		route["find_neighbor"] = true
 	}
 
@@ -305,6 +378,9 @@ func buildSingBox(c *Config) (M, error) {
 		dnsRules = append(dnsRules, M{"domain": sortedKeys(hostsMap), "action": "route", "server": "dns-hosts"})
 	}
 	dnsRules = append(dnsRules, M{"domain_suffix": []string{"lan", "local", "localhost"}, "action": "route", "server": tagDNSCN})
+	if c.BypassTailscale {
+		dnsRules = append(dnsRules, M{"domain_suffix": []string{"ts.net"}, "action": "route", "server": tagDNSCN})
+	}
 	// 自定义规则里的域名：去向是直连 → 国内 DNS；否则 → 国外 DNS（经代理）
 	var dDirect, dProxy []M
 	for _, r := range c.Rules {
@@ -343,10 +419,17 @@ func buildSingBox(c *Config) (M, error) {
 	dnsRules = append(dnsRules,
 		M{"domain_suffix": []string{"cn"}, "action": "route", "server": tagDNSCN},
 		M{"rule_set": []string{rsSite}, "action": "route", "server": tagDNSCN},
-		// 列表外域名：先问国内 DNS，结果是国内 IP 就用它（→ 之后路由按 geoip-cn 直连）
-		M{"action": "evaluate", "server": tagDNSCN},
-		M{"match_response": true, "rule_set": []string{rsIP}, "action": "respond"},
 	)
+	if !c.dnsStrictNoLeak() {
+		// 兼容模式（关闭严格防泄露时）：列表外域名先问国内 DNS，结果是国内 IP 才采用；注意此模式会向国内 DNS 发送未知域名查询
+		dnsRules = append(dnsRules,
+			M{"action": "evaluate", "server": tagDNSCN},
+			M{"match_response": true, "rule_set": []string{rsIP}, "action": "respond"},
+		)
+		if len(c.CNBypassInclude) > 0 {
+			dnsRules = append(dnsRules, M{"match_response": true, "ip_cidr": c.CNBypassInclude, "action": "respond"})
+		}
+	}
 	dns := M{
 		"servers":  dnsServers,
 		"rules":    dnsRules,
@@ -475,14 +558,48 @@ func sortedKeys(m map[string][]string) []string {
 	return k
 }
 
+func obInt(m M, k string) int {
+	switch v := m[k].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		i, _ := v.Int64()
+		return int(i)
+	}
+	return 0
+}
+
 // ---------- nftables ----------
 
-// cnBypassCIDRs：只在规则模式且开关打开（缺省开）时返回国内 IPv4 网段；全局代理 / 全局直连模式返回 nil。
+// cnBypassCIDRs：只在规则模式且开关打开（缺省开）时返回国内 IPv4 网段（含用户追加的 cn_bypass_include）；全局代理 / 全局直连模式返回 nil。
 func cnBypassCIDRs(c *Config) []string {
 	if c.Mode != "rule" || (c.KernelCNBypass != nil && !*c.KernelCNBypass) {
 		return nil
 	}
-	return loadCN4(c.RuleSets.Dir)
+	base := loadCN4(c.RuleSets.Dir)
+	if len(c.CNBypassInclude) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(c.CNBypassInclude))
+	seen := make(map[string]bool, len(base)+len(c.CNBypassInclude))
+	for _, x := range base {
+		seen[x] = true
+		out = append(out, x)
+	}
+	for _, x := range collapse(c.CNBypassInclude) {
+		if p, err := parsePrefix(x); err == nil && p.Addr().Is4() {
+			s := p.Masked().String()
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 func buildNft(c *Config) string {
@@ -494,7 +611,11 @@ func buildNft(c *Config) string {
 	w("table inet tinylane {\n")
 	w("\tset bypass4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n",
 		strings.Join(collapse(append(append(append([]string{}, privateCIDR4...), c.AlwaysBypass.CIDR...), c.LAN.CIDR...)), ", "))
-	w("\tset bypass_udp_port {\n\t\ttype inet_service\n%s\t}\n", elems(intsToStr(c.AlwaysBypass.UDPPorts)))
+	udpPorts := append([]int{}, c.AlwaysBypass.UDPPorts...)
+	if c.BypassTailscale {
+		udpPorts = append(udpPorts, 41641, 9993) // Tailscale WireGuard / ZeroTier
+	}
+	w("\tset bypass_udp_port {\n\t\ttype inet_service\n%s\t}\n", elems(uniq(intsToStr(udpPorts))))
 	guestIP, guestMAC := []string{}, []string{}
 	if c.Guest.DirectOnly {
 		guestIP, guestMAC = c.Guest.IPs, lower(c.Guest.MACs)
@@ -502,13 +623,25 @@ func buildNft(c *Config) string {
 	w("\tset guest_ip {\n\t\ttype ipv4_addr\n\t\tflags interval\n%s\t}\n", elems(collapse(guestIP)))
 	w("\tset guest_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(guestMAC))
 	w("\tset black_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(effectiveBlackMACs(c, time.Now().In(cst))))
+	var directMAC []string
+	for _, d := range c.Devices {
+		if d.Mode == "direct" {
+			if m := strings.ToLower(strings.TrimSpace(d.MAC)); isMAC(m) {
+				directMAC = append(directMAC, m)
+			}
+		}
+	}
+	if len(directMAC) > 0 {
+		w("\tset direct_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(uniq(directMAC)))
+	}
 	if cn := cnBypassCIDRs(c); len(cn) > 0 {
 		var srcIP, srcMAC, dst []string
 		for _, d := range c.Devices {
 			if d.Mode == "global" {
-				srcIP = append(srcIP, d.IP)
-				if d.MAC != "" {
-					srcMAC = append(srcMAC, strings.ToLower(d.MAC))
+				if m := strings.ToLower(strings.TrimSpace(d.MAC)); isMAC(m) {
+					srcMAC = append(srcMAC, m)
+				} else if d.IP != "" {
+					srcIP = append(srcIP, d.IP)
 				}
 			}
 		}
@@ -530,7 +663,7 @@ func buildNft(c *Config) string {
 		w("\tset nobypass_src {\n\t\ttype ipv4_addr\n\t\tflags interval\n%s\t}\n", elems(collapse(srcIP)))
 		w("\tset nobypass_mac {\n\t\ttype ether_addr\n%s\t}\n", elems(uniq(srcMAC)))
 		w("\tset nobypass4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n%s\t}\n", elems(collapse(dst)))
-		w("\tset cn4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { %s }\n\t}\n", strings.Join(cn, ", "))
+		w("\tset cn4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n", strings.Join(cn, ", "))
 	}
 	w("\n\tchain prerouting {\n")
 	w("\t\ttype filter hook prerouting priority mangle; policy accept;\n")
@@ -565,7 +698,20 @@ func buildNft(c *Config) string {
 	w("\n\tchain tp {\n")
 	w("\t\tmeta l4proto tcp meta mark set %s tproxy ip to 127.0.0.1:%d counter accept\n", mark, c.TProxyPort)
 	w("\t\tmeta l4proto udp meta mark set %s tproxy ip to 127.0.0.1:%d counter accept\n", mark, c.TProxyPort)
-	w("\t}\n}\n")
+	w("\t}\n")
+	if c.blockIPv6Leak() && c.Mode != "direct" {
+		// 拦截非访客 / 非全局直连设备发往公网 2000::/3 的 IPv6 出站（立即回 ICMPv6 admin-prohibited，0ms 回退代理 IPv4，保留内网 ULA/fe80::）
+		w("\n\tchain forward_v6 {\n")
+		w("\t\ttype filter hook forward priority filter; policy accept;\n")
+		w("\t\tiifname != %q return\n", c.LAN.Iface)
+		w("\t\tether saddr @guest_mac return\n")
+		if len(directMAC) > 0 {
+			w("\t\tether saddr @direct_mac return\n")
+		}
+		w("\t\tip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited\n")
+		w("\t}\n")
+	}
+	w("}\n")
 	return b.String()
 }
 

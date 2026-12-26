@@ -328,6 +328,26 @@ func nodeToShareLink(n Node) (string, error) {
 		addTLS()
 		q.Del("security")
 		return fmt.Sprintf("anytls://%s@%s%s#%s", url.PathEscape(str(ob, "password")), hostPort, encodeQS(), frag), nil
+	case "snell":
+		if v := num(ob, "version"); v > 0 {
+			q.Set("version", strconv.Itoa(v))
+		}
+		if uk := str(ob, "userkey"); uk != "" {
+			q.Set("userkey", uk)
+		}
+		if m := str(ob, "obfs_mode"); m != "" && m != "none" {
+			q.Set("obfs", m)
+		}
+		if h := str(ob, "obfs_host"); h != "" {
+			q.Set("obfs-host", h)
+		}
+		if m := str(ob, "mode"); m != "" {
+			q.Set("mode", m)
+		}
+		if boolean(ob, "reuse") {
+			q.Set("reuse", "1")
+		}
+		return fmt.Sprintf("snell://%s@%s%s#%s", url.PathEscape(str(ob, "psk")), hostPort, encodeQS(), frag), nil
 	case "socks":
 		auth := ""
 		if u := str(ob, "username"); u != "" {
@@ -530,16 +550,22 @@ func (d *Daemon) healthCheck() map[string]any {
 				}
 			}
 		}
+		v6Guard := c.blockIPv6Leak()
+		dnsGuard := c.dnsStrictNoLeak()
 		if hasGlobalV6 {
-			if c.BlockDoT {
-				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "已拦截外部 IPv6 DNS / DoT 853"}
+			if v6Guard && dnsGuard {
+				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "已拦截公网 IPv6 直出 · 严格防 DNS 泄露开"}
+			} else if !v6Guard {
+				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "warn", Detail: "检测到公网 IPv6，建议开启公网 IPv6 防泄露"}
 			} else {
-				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "warn", Detail: "检测到公网 IPv6，建议开启 DNS 防抢答"}
+				items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "warn", Detail: "已防 IPv6 泄露，建议开启严格防 DNS 泄露"}
 			}
 			return
 		}
-		if c.BlockDoT {
-			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "无公网 IPv6 泄漏 · DoT 防护开"}
+		if v6Guard && dnsGuard {
+			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "IPv6 防泄露开 · 严格防 DNS 泄露开"}
+		} else if !dnsGuard {
+			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "warn", Detail: "未开启严格防 DNS 泄露，未知域名会试探国内 DNS"}
 		} else {
 			items[5] = healthItem{K: "ipv6", Name: "IPv6 与 DNS 防护", Status: "ok", Detail: "未检测到公网 IPv6 泄漏"}
 		}
@@ -802,17 +828,30 @@ func diagnoseRuleEx(c *Config, host string, ips []string, srcIP, srcMAC string, 
 	if anyInCIDRs(ips, append(append([]string{}, c.AlwaysBypass.CIDR...), c.LAN.CIDR...)) {
 		return "内置规则：局域网 / 永久绕过段", "direct", nil
 	}
+	if c.BypassTailscale {
+		if anyInCIDRs(ips, []string{"100.64.0.0/10"}) || host == "ts.net" || strings.HasSuffix(host, ".ts.net") || host == "tailscale.com" || strings.HasSuffix(host, ".tailscale.com") || host == "tailscale.io" || strings.HasSuffix(host, ".tailscale.io") {
+			return "异地组网避让（Tailscale / ZeroTier）", "direct", nil
+		}
+	}
 	// 2. 访客直连
-	if srcIP != "" && c.Guest.DirectOnly {
-		if anyInCIDRs([]string{srcIP}, c.Guest.IPs) || (srcMAC != "" && indexOf(lower(c.Guest.MACs), srcMAC) >= 0) {
+	if (srcIP != "" || srcMAC != "") && c.Guest.DirectOnly {
+		if (srcIP != "" && anyInCIDRs([]string{srcIP}, c.Guest.IPs)) || (srcMAC != "" && indexOf(lower(c.Guest.MACs), srcMAC) >= 0) {
 			return "访客策略：仅直连", "direct", nil
 		}
 	}
-	// 3. 按设备直连 + 全局直连模式
+	// 3. 按设备直连 + 全局直连模式（优先 MAC 匹配，无 MAC 时回落 IP）
 	var devEntry *Device
-	if srcIP != "" {
+	if srcMAC != "" {
 		for i := range c.Devices {
-			if c.Devices[i].IP == srcIP || (srcMAC != "" && strings.EqualFold(c.Devices[i].MAC, srcMAC)) {
+			if c.Devices[i].MAC != "" && strings.EqualFold(c.Devices[i].MAC, srcMAC) {
+				devEntry = &c.Devices[i]
+				break
+			}
+		}
+	}
+	if devEntry == nil && srcIP != "" {
+		for i := range c.Devices {
+			if c.Devices[i].IP == srcIP {
 				devEntry = &c.Devices[i]
 				break
 			}
@@ -878,6 +917,9 @@ func diagnoseRuleEx(c *Config, host string, ips []string, srcIP, srcMAC string, 
 		} else if skipped {
 			skippedRS = append(skippedRS, "geosite-cn.srs")
 		}
+	}
+	if len(c.CNBypassInclude) > 0 && anyInCIDRs(ips, c.CNBypassInclude) {
+		return "核内直连追加段（直连）", "direct", skippedRS
 	}
 	if len(c.CNBypassExclude) > 0 && anyInCIDRs(ips, c.CNBypassExclude) {
 		if devEntry != nil && devEntry.Mode == "intl" {

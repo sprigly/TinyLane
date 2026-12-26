@@ -401,6 +401,47 @@ func clashToSB(p map[string]any) (M, string, error) {
 			ob["min_idle_session"] = v
 		}
 		tlsOn = true
+	case "snell":
+		ob["type"] = "snell"
+		psk := firstNonEmpty(str(p, "psk"), str(p, "password"))
+		if psk == "" {
+			return nil, "", fmt.Errorf("snell 缺少 psk")
+		}
+		ob["psk"] = psk
+		ver := num(p, "version")
+		if ver == 0 || ver == 5 {
+			ver = 4 // sing-box 1.14 Snell 出站支持 v4 / v6（v4 兼容 v5 协议）
+		}
+		if ver != 4 && ver != 6 {
+			return nil, "", fmt.Errorf("snell 仅支持 version 4 或 6（当前 %d）", ver)
+		}
+		ob["version"] = ver
+		if uk := str(p, "userkey"); uk != "" {
+			ob["userkey"] = uk
+		}
+		if boolean(p, "reuse") {
+			ob["reuse"] = true
+		}
+		if ver == 4 {
+			if opts, _ := p["obfs-opts"].(map[string]any); opts != nil {
+				if m := strings.ToLower(str(opts, "mode")); m == "http" || m == "tls" || m == "none" {
+					ob["obfs_mode"] = m
+				}
+				if h := str(opts, "host"); h != "" {
+					ob["obfs_host"] = h
+				}
+			}
+			if m := strings.ToLower(firstNonEmpty(str(p, "obfs_mode"), str(p, "obfs"))); m == "http" || m == "tls" || m == "none" {
+				ob["obfs_mode"] = m
+			}
+			if h := firstNonEmpty(str(p, "obfs_host"), str(p, "obfs-host")); h != "" {
+				ob["obfs_host"] = h
+			}
+		} else {
+			if m := strings.ToLower(str(p, "mode")); m == "default" || m == "unshaped" || m == "unsafe-raw" {
+				ob["mode"] = m
+			}
+		}
 	default:
 		return nil, "", fmt.Errorf("不支持的类型 %q", typ)
 	}

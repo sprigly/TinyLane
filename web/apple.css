@@ -356,6 +356,7 @@ input[type=file]{padding:8px 10px;font-size:13.5px}
 .diag-pre{width:100%;font-size:11.5px;line-height:1.45;resize:vertical}
 .t-vl,.t-px{color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,transparent)}
 .t-dir{color:var(--ok);background:color-mix(in srgb,var(--ok) 11%,transparent)}
+.t-ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .t-blk{color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent)}
 .t-warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent)}
 .inuse{display:inline-flex;align-items:center;font-size:10.5px;font-weight:600;line-height:1.4;padding:1px 7px;margin-left:6px;border-radius:99px;background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok);flex:none}
@@ -571,4 +572,25 @@ footer{text-align:center;font-size:12px;color:var(--mut3);margin-top:24px}
  .nd-flt input,.flt select,.flt input{font-size:13.5px}
  @keyframes pop{from{transform:scale(.95);opacity:0}}
 }
+/* ---- M14 设备分流占比条、7日柱状图与 WebDAV 行 ---- */
+.dev-split{margin-top:10px;padding:7px 9px;border-radius:10px;background:var(--surf);border:1px solid var(--bd);cursor:pointer;transition:border-color .15s}
+.dev-split:hover{border-color:color-mix(in srgb,var(--acc) 36%,var(--bd))}
+.dev-split-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;margin-bottom:5px}
+.dev-split-bar{height:5px;border-radius:99px;background:var(--line);overflow:hidden;display:flex}
+.dev-split-bar i{display:block;height:100%}
+.h7-box{margin:10px 0 4px;padding:12px 10px 8px;border-radius:14px;background:var(--surf);border:1px solid var(--bd)}
+.h7-bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;align-items:end;height:150px}
+.h7-col{display:flex;flex-direction:column;align-items:center;gap:4px;height:100%}
+.h7-val{font-size:10px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;height:14px;line-height:14px}
+.h7-track{flex:1;width:100%;max-width:28px;display:flex;flex-direction:column;justify-content:flex-end;gap:1px;border-radius:7px;background:color-mix(in srgb,var(--line) 42%,transparent);overflow:hidden;padding:1px}
+.h7-seg-p{background:var(--acc);border-radius:4px 4px 1px 1px;min-height:2px}
+.h7-seg-d{background:var(--ok);border-radius:1px 1px 4px 4px;min-height:2px}
+.h7-day{font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.h7-leg{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:8px;font-size:11.5px;color:var(--mut)}
+.h7-leg span{display:inline-flex;align-items:center;gap:5px}
+.h7-leg i{display:inline-block;width:9px;height:9px;border-radius:3px}
+.wd-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:.5px solid var(--line)}
+.wd-row:last-child{border-bottom:0}
+.wd-info{flex:1;min-width:0}
+.wd-info b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;transition-duration:1ms!important}}

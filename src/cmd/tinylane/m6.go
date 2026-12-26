@@ -736,6 +736,14 @@ func (d *Daemon) rawText() (string, string, error) {
 	if pm, ok := m["panel"].(map[string]any); ok {
 		delete(pm, "password_hash")
 	}
+	if wm, ok := m["webdav"].(map[string]any); ok {
+		if s, _ := wm["password"].(string); s != "" {
+			wm["password"] = maskSecret
+		}
+		if s, _ := wm["enc_key"].(string); s != "" {
+			wm["enc_key"] = maskSecret
+		}
+	}
 	sb, _ := os.ReadFile(d.sbPath)
 	var sm map[string]any
 	sbText := ""
@@ -785,6 +793,17 @@ func (d *Daemon) parseRawCandidate(text string) (map[string]any, *Config, error)
 				m["panel"] = npm
 			}
 			npm["password_hash"] = h
+		}
+	}
+	if owm, ok := om["webdav"].(map[string]any); ok {
+		if nwm, ok := m["webdav"].(map[string]any); ok {
+			for _, sk := range []string{"password", "enc_key"} {
+				if s, _ := nwm[sk].(string); s == maskSecret {
+					if ov, ok := owm[sk]; ok {
+						nwm[sk] = ov
+					}
+				}
+			}
 		}
 	}
 	tmp := filepath.Join(d.runDir, "raw-candidate.json")

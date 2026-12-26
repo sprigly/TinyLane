@@ -168,8 +168,8 @@ func cmdGroupType(args []string) error {
 	fs := flag.NewFlagSet("group-type", flag.ExitOnError)
 	in := fs.String("i", "/etc/tinylane/tinylane.json", "TinyLane 配置")
 	fs.Parse(args)
-	if fs.NArg() != 2 || (fs.Arg(1) != "select" && fs.Arg(1) != "failover") {
-		return fmt.Errorf("用法：tinylane group-type <组> select|failover")
+	if fs.NArg() != 2 || (fs.Arg(1) != "select" && fs.Arg(1) != "failover" && fs.Arg(1) != "urltest") {
+		return fmt.Errorf("用法：tinylane group-type <组> select|failover|urltest")
 	}
 	found := false
 	err := editRawFile(*in, func(m map[string]any) error {
@@ -295,6 +295,9 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		for k, v := range p.routesM13() {
 			rt[k] = v
 		}
+		for k, v := range p.routesM14() {
+			rt[k] = v
+		}
 		p.rt = rt
 	})
 	h, ok := p.rt[r.Method+" "+path]
@@ -387,6 +390,9 @@ func (p *Panel) routes() map[string]handler {
 			g, ok := findGroup(c, group)
 			if !ok {
 				return nil, fmt.Errorf("没有组 %q", group)
+			}
+			if g.Type == "urltest" {
+				return nil, fmt.Errorf("组「%s」为自动测速选优模式；如需手选请先在组设置改为手动或故障切换", groupLabel(g))
 			}
 			if indexOf(c.members(group), node) < 0 {
 				return nil, fmt.Errorf("%q 不是 %s 的成员", node, group)
@@ -597,6 +603,30 @@ func (p *Panel) routes() map[string]handler {
 			if _, ok := in["block_dot"]; ok {
 				bdot = getb(in, "block_dot")
 			}
+			bv6 := old == nil || old.blockIPv6Leak()
+			if _, ok := in["block_ipv6_leak"]; ok {
+				bv6 = getb(in, "block_ipv6_leak")
+			}
+			bts := old != nil && old.BypassTailscale
+			if _, ok := in["bypass_tailscale"]; ok {
+				bts = getb(in, "bypass_tailscale")
+			}
+			hyUp, hyDn := 0, 0
+			if old != nil {
+				hyUp, hyDn = old.Hy2DefaultUpMbps, old.Hy2DefaultDownMbps
+			}
+			if _, ok := in["hy2_default_up_mbps"]; ok {
+				hyUp = geti(in, "hy2_default_up_mbps")
+				if hyUp < 0 || hyUp > 10000 {
+					return nil, fmt.Errorf("Hysteria2 默认上行带宽需在 0–10000 Mbps 之间")
+				}
+			}
+			if _, ok := in["hy2_default_down_mbps"]; ok {
+				hyDn = geti(in, "hy2_default_down_mbps")
+				if hyDn < 0 || hyDn > 10000 {
+					return nil, fmt.Errorf("Hysteria2 默认下行带宽需在 0–10000 Mbps 之间")
+				}
+			}
 			hasExcl := false
 			var excl []string
 			if rawEx, ok := in["cn_bypass_exclude"]; ok {
@@ -619,6 +649,31 @@ func (p *Panel) routes() map[string]handler {
 					if !seen[norm] {
 						seen[norm] = true
 						excl = append(excl, norm)
+					}
+				}
+			}
+			hasIncl := false
+			var incl []string
+			if rawIn, ok := in["cn_bypass_include"]; ok {
+				hasIncl = true
+				var arr []string
+				if err := json.Unmarshal(rawIn, &arr); err != nil {
+					return nil, fmt.Errorf("核内直连追加段参数无效")
+				}
+				seen := map[string]bool{}
+				for _, x := range arr {
+					x = strings.TrimSpace(x)
+					if x == "" || seen[x] {
+						continue
+					}
+					p, err := parsePrefix(x)
+					if err != nil || !p.Addr().Is4() {
+						return nil, fmt.Errorf("核内直连追加段 %q 无效（请输入 IPv4 或 CIDR，如 8.134.0.0/16）", x)
+					}
+					norm := p.Masked().String()
+					if !seen[norm] {
+						seen[norm] = true
+						incl = append(incl, norm)
 					}
 				}
 			}
@@ -653,8 +708,11 @@ func (p *Panel) routes() map[string]handler {
 				}
 			}
 			exclSame := !hasExcl || (old != nil && sameStrList(excl, old.CNBypassExclude))
+			inclSame := !hasIncl || (old != nil && sameStrList(incl, old.CNBypassInclude))
 			lpSame := !hasLP || (old != nil && lp == old.LANProxy)
-			metaOnly := old != nil && q == old.SQM && by == oldBypass && to == old.DirectTimeoutS && bq == old.BlockQUIC && bbt == old.BypassBT && bdot == old.BlockDoT && exclSame && lpSame
+			hySame := old != nil && hyUp == old.Hy2DefaultUpMbps && hyDn == old.Hy2DefaultDownMbps
+			oldV6 := old == nil || old.blockIPv6Leak()
+			metaOnly := old != nil && q == old.SQM && by == oldBypass && to == old.DirectTimeoutS && bq == old.BlockQUIC && bbt == old.BypassBT && bdot == old.BlockDoT && bv6 == oldV6 && bts == old.BypassTailscale && hySame && exclSame && inclSame && lpSame
 			return nil, d.applyEdit(applyOpts{metaOnly: metaOnly, desc: "网络优化与局域网代理设置已保存"}, func(m map[string]any) error {
 				m["sqm"] = q
 				m["kernel_cn_bypass"] = by
@@ -668,11 +726,38 @@ func (p *Panel) routes() map[string]handler {
 				if _, ok := in["block_dot"]; ok {
 					m["block_dot"] = bdot
 				}
+				if _, ok := in["block_ipv6_leak"]; ok {
+					m["block_ipv6_leak"] = bv6
+				}
+				if _, ok := in["bypass_tailscale"]; ok {
+					m["bypass_tailscale"] = bts
+				}
+				if _, ok := in["hy2_default_up_mbps"]; ok {
+					if hyUp == 0 {
+						delete(m, "hy2_default_up_mbps")
+					} else {
+						m["hy2_default_up_mbps"] = hyUp
+					}
+				}
+				if _, ok := in["hy2_default_down_mbps"]; ok {
+					if hyDn == 0 {
+						delete(m, "hy2_default_down_mbps")
+					} else {
+						m["hy2_default_down_mbps"] = hyDn
+					}
+				}
 				if hasExcl {
 					if len(excl) == 0 {
 						delete(m, "cn_bypass_exclude")
 					} else {
 						m["cn_bypass_exclude"] = excl
+					}
+				}
+				if hasIncl {
+					if len(incl) == 0 {
+						delete(m, "cn_bypass_include")
+					} else {
+						m["cn_bypass_include"] = incl
 					}
 				}
 				if hasLP {
@@ -781,6 +866,11 @@ func (p *Panel) routes() map[string]handler {
 			if _, ok := in["store_dns"]; ok {
 				hasStore, storeOn = true, getb(in, "store_dns")
 			}
+			hasStrict := false
+			strictOn := true
+			if _, ok := in["strict_no_leak"]; ok {
+				hasStrict, strictOn = true, getb(in, "strict_no_leak")
+			}
 			hasCap := false
 			capVal := 0
 			if _, ok := in["cache_capacity"]; ok {
@@ -813,6 +903,9 @@ func (p *Panel) routes() map[string]handler {
 				}
 				if hasStore {
 					dm["store_dns"] = storeOn
+				}
+				if hasStrict {
+					dm["strict_no_leak"] = strictOn
 				}
 				if hasCap {
 					dm["cache_capacity"] = capVal
@@ -1613,8 +1706,9 @@ func (p *Panel) state() map[string]any {
 		"main_group":    c.MainGroup, "groups": gv, "nodes": nv, "rules": rules,
 		"guest": c.Guest, "devices": c.Devices, "subs": subs, "rulesets": rs, "builtin_rulesets": brs,
 		"watchdog": c.Watchdog, "events": d.events.recent(60), "auto": autoViewD(d, c),
-		"optimize": map[string]any{"sqm": c.SQM, "kernel_cn_bypass": c.KernelCNBypass == nil || *c.KernelCNBypass, "block_quic": c.BlockQUIC, "bypass_bt": c.BypassBT, "block_dot": c.BlockDoT, "direct_connect_timeout_s": c.DirectTimeoutS, "kernel_conn_log": kernLogOn(c), "kern": d.kern.stats(), "core_mem_limit_mb": coreMemLimitMB(c),
+		"optimize": map[string]any{"sqm": c.SQM, "kernel_cn_bypass": c.KernelCNBypass == nil || *c.KernelCNBypass, "block_quic": c.BlockQUIC, "bypass_bt": c.BypassBT, "block_dot": c.BlockDoT, "block_ipv6_leak": c.blockIPv6Leak(), "bypass_tailscale": c.BypassTailscale, "hy2_default_up_mbps": c.Hy2DefaultUpMbps, "hy2_default_down_mbps": c.Hy2DefaultDownMbps, "direct_connect_timeout_s": c.DirectTimeoutS, "kernel_conn_log": kernLogOn(c), "kern": d.kern.stats(), "core_mem_limit_mb": coreMemLimitMB(c),
 			"cn_bypass_exclude": nonNilStrs(c.CNBypassExclude),
+			"cn_bypass_include": nonNilStrs(c.CNBypassInclude),
 			"lan_proxy": map[string]any{
 				"enabled":      c.LANProxy.Enabled,
 				"port":         c.LANProxy.Port,
@@ -1624,8 +1718,9 @@ func (p *Panel) state() map[string]any {
 			},
 			"cn4_count": len(loadCN4(c.RuleSets.Dir)), "sqm_available": fileExists(d.sqmScript)},
 		"notify":    notifyView(c.Notify),
+		"webdav":    webdavView(c.WebDAV),
 		"sub_share": subShareView(c, firstNonEmpty(func() string { if as := p.listenAddrs(); len(as) > 0 { return as[0] }; return "" }())),
-		"basic":     map[string]any{"lan_iface": c.LAN.Iface, "tproxy_port": c.TProxyPort, "dns_cn": c.DNS.CN, "dns_foreign": c.DNS.Foreign, "dns_optimistic": c.dnsOptimistic(), "dns_store": c.dnsStore(), "dns_cache_capacity": c.DNS.CacheCapacity, "dns_hosts": nonNilMap(c.DNS.Hosts), "mixed": c.MixedListen, "log_level": c.LogLevel},
+		"basic":     map[string]any{"lan_iface": c.LAN.Iface, "tproxy_port": c.TProxyPort, "dns_cn": c.DNS.CN, "dns_foreign": c.DNS.Foreign, "dns_optimistic": c.dnsOptimistic(), "dns_store": c.dnsStore(), "dns_strict_no_leak": c.dnsStrictNoLeak(), "dns_cache_capacity": c.DNS.CacheCapacity, "dns_hosts": nonNilMap(c.DNS.Hosts), "mixed": c.MixedListen, "log_level": c.LogLevel},
 		"rss":    map[string]int64{"core": procRSS(d.corePid()), "daemon": procRSS(os.Getpid())},
 		"import": map[string]any{"exclude": c.importExclude(), "default_exclude": defaultImportExclude, "egress_probe": c.egressAuto()},
 	}
@@ -1636,8 +1731,12 @@ func (p *Panel) state() map[string]any {
 	if d.upd != nil {
 		st["update"] = d.upd.brief()
 	}
-	if b := rdnsBlocks(filepath.Join(d.workDir, rdnsSock)); b.Total > 0 {
-		st["dns_blocked"] = b.Total
+	dnsBlk := rdnsBlocks(filepath.Join(d.workDir, rdnsSock))
+	if dnsBlk.Total > 0 {
+		st["dns_blocked"] = dnsBlk.Total
+	}
+	if rh := rdnsRuleHits(filepath.Join(d.workDir, rdnsSock)); rh != nil || dnsBlk.Total > 0 {
+		st["rule_hits"] = computeRuleHits(c, rh, dnsBlk.Total)
 	}
 	if d.subs != nil {
 		st["sub_live"] = d.subs.LiveSnapshot()
@@ -1708,9 +1807,12 @@ type devView struct {
 	// M6c：online | sleep（30 分钟内有活动，如合盖休眠的 Mac）| offline
 	State      string `json:"state"`
 	LastActive int64  `json:"last_active,omitempty"`
-	// M6：nft 按设备计数（含国内直连绕过 sing-box 的流量）
+	// M6：nft 按设备计数（含国内直连绕过 sing-box 的流量）+ 代理占比 + 近 7 天历史
 	TodayUp    int64        `json:"today_up"`
 	TodayDown  int64        `json:"today_down"`
+	ProxyUp    int64        `json:"proxy_up"`
+	ProxyDown  int64        `json:"proxy_down"`
+	Hist7      []devDayStat `json:"hist7,omitempty"`
 	NUpR       int64        `json:"nft_up_rate"`
 	NDownR     int64        `json:"nft_down_rate"`
 	DNSBlocked int64        `json:"dns_blocked,omitempty"`
@@ -1907,9 +2009,15 @@ func (p *Panel) devices(cl []devConn, rate map[string][2]int64) []devView {
 	for _, m := range c.Blacklist.MACs {
 		black[strings.ToLower(m)] = true
 	}
-	devMode := map[string]Device{}
+	devModeIP := map[string]Device{}
+	devModeMAC := map[string]Device{}
 	for _, x := range c.Devices {
-		devMode[x.IP] = x
+		if x.IP != "" {
+			devModeIP[x.IP] = x
+		}
+		if m := strings.ToLower(strings.TrimSpace(x.MAC)); isMAC(m) {
+			devModeMAC[m] = x
+		}
 	}
 	var out []devView
 	for ip, v := range by {
@@ -1919,10 +2027,16 @@ func (p *Panel) devices(cl []devConn, rate map[string][2]int64) []devView {
 		if r, ok := rate[ip]; ok {
 			v.UpR, v.DownR = r[0], r[1]
 		}
-		v.Name = c.DeviceNames[strings.ToLower(v.MAC)]
-		v.Guest = guestMAC[strings.ToLower(v.MAC)] || inPrefixes(c.Guest.IPs, ip)
-		v.Black = black[strings.ToLower(v.MAC)]
-		if dm, ok := devMode[ip]; ok {
+		lm := strings.ToLower(v.MAC)
+		v.Name = c.DeviceNames[lm]
+		v.Guest = guestMAC[lm] || inPrefixes(c.Guest.IPs, ip)
+		v.Black = black[lm]
+		if dm, ok := devModeMAC[lm]; ok && lm != "" {
+			v.Mode, v.Group = dm.Mode, dm.Group
+			if v.Name == "" && dm.Name != ip {
+				v.Name = dm.Name
+			}
+		} else if dm, ok := devModeIP[ip]; ok {
 			v.Mode, v.Group = dm.Mode, dm.Group
 			if v.Name == "" && dm.Name != ip {
 				v.Name = dm.Name
@@ -1963,6 +2077,9 @@ func (p *Panel) devices(cl []devConn, rate map[string][2]int64) []devView {
 			}
 			v.Host = di.Hostname
 		}
+		if dm, ok := devModeMAC[m]; ok {
+			v.Mode, v.Group = dm.Mode, dm.Group
+		}
 		v.Guest = guestMAC[m]
 		fillDev(&v, c, wifi)
 		setState(&v) // hostapd 里有它（比如刚连上还没拿到租约）= 在线
@@ -1987,8 +2104,8 @@ func (p *Panel) devices(cl []devConn, rate map[string][2]int64) []devView {
 	nowCST := time.Now().In(cst)
 	blkByIP := rdnsBlocks(filepath.Join(p.d.workDir, rdnsSock)).ByIP
 	for i := range out {
-		t, rt := p.d.acct.lookup(out[i].MAC, out[i].IP)
-		out[i].TodayUp, out[i].TodayDown, out[i].NUpR, out[i].NDownR = t[0], t[1], rt[0], rt[1]
+		t, px, rt, h7 := p.d.acct.lookupEx(out[i].MAC, out[i].IP)
+		out[i].TodayUp, out[i].TodayDown, out[i].ProxyUp, out[i].ProxyDown, out[i].Hist7, out[i].NUpR, out[i].NDownR = t[0], t[1], px[0], px[1], h7, rt[0], rt[1]
 		if out[i].IP != "" && blkByIP != nil {
 			out[i].DNSBlocked = blkByIP[out[i].IP]
 		}
@@ -2171,7 +2288,7 @@ func applyGroupFields(gm map[string]any, in map[string]json.RawMessage, isNew bo
 	if t := gets(in, "type"); t != "" {
 		gm["type"] = t
 	}
-	for _, k := range []string{"filter", "exclude", "label"} {
+	for _, k := range []string{"filter", "exclude", "label", "interval", "url"} {
 		if _, ok := in[k]; ok {
 			v := strings.TrimSpace(gets(in, k))
 			if v == "" {
@@ -2179,6 +2296,14 @@ func applyGroupFields(gm map[string]any, in map[string]json.RawMessage, isNew bo
 			} else {
 				gm[k] = v
 			}
+		}
+	}
+	if _, ok := in["tolerance"]; ok {
+		tol := geti(in, "tolerance")
+		if tol <= 0 {
+			delete(gm, "tolerance")
+		} else {
+			gm["tolerance"] = tol
 		}
 	}
 	if _, ok := in["strict"]; ok {

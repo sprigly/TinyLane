@@ -24,6 +24,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/socks"
 	"github.com/sagernet/sing-box/protocol/vless"
 	"github.com/sagernet/sing-box/protocol/shadowsocks"
+	"github.com/sagernet/sing-box/protocol/snell"
 	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/vmess"
 	"github.com/sagernet/sing-box/protocol/tuic"
@@ -65,6 +66,7 @@ func OutboundRegistry() *outbound.Registry {
 	vmess.RegisterOutbound(r)
 	tuic.RegisterOutbound(r)
 	anytls.RegisterOutbound(r)
+	snell.RegisterOutbound(r)
 	socks.RegisterOutbound(r)
 	sbhttp.RegisterOutbound(r)
 	return r
