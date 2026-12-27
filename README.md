@@ -9,8 +9,8 @@
 一款面向 **128–256 MB 内存 OpenWrt 路由器**、**单二进制交付**、**最小内存优先**的家庭透明代理与路由管理工具——将精简 sing-box 内核、守护进程、看门狗与 ~90 KB 中英双语移动端面板全部收进一个文件里。
 
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2?logo=openwrt&logoColor=white)](https://github.com/sprigly/tinylane/releases)
-[![sing-box 1.14.4](https://img.shields.io/badge/sing--box-1.14.4-F05138)](src/include/registry.go)
-[![Arch arm64](https://img.shields.io/badge/Arch-linux%2Farm64-5856D6)](#三快速安装与构建)
+[![sing-box 1.14.11](https://img.shields.io/badge/sing--box-1.14.11-F05138)](SINGBOX_VERSION)
+[![Arch arm64 | amd64 | arm](https://img.shields.io/badge/Arch-arm64%20%7C%20amd64%20%7C%20arm-5856D6)](#三快速安装与构建)
 [![CI](https://img.shields.io/github/actions/workflow/status/sprigly/tinylane/ci.yml?branch=main&label=CI)](https://github.com/sprigly/tinylane/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-16A34A)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/sprigly/tinylane?color=6366F1)](https://github.com/sprigly/tinylane/releases)
@@ -115,15 +115,15 @@
    - 已登录 LuCI 时自动通过 `ubus session access` 完成单点登录，LuCI 退出后面板会话同步失效；独立访问时使用纯 Go 实现的 `crypt(3)` 直接校验 `/etc/shadow` 的 `root` 密码，无需维护第二套密码。
    - 全部写接口强制校验 `X-TL` 自定义头、`Origin` 同源检查、HttpOnly + `SameSite=Strict` Cookie 与每 IP + 全局双层登录限速。
 6. **可复现构建与 Ed25519 离线验签自更新**
-   - 发布版锁定 Go `1.27.4` 与 `sing-box v1.14.4`，任何人都能编出逐字节一致的二进制；作者私钥仅在本地离线签名，不进仓库也不存 Actions Secret，CI 验签和哈希逐字节一致后才附到 Release。
-   - 路由器一键更新先验签、算空间、备份旧版与配置、脱离 procd cgroup 替换重启（重启前暂存会话免重新登录），再执行 3 分钟 5 项自检，失败或换版中途断电均可自动补回旧版。
+   - 发布版锁定 Go `1.27.4` 与 `sing-box v1.14.11`（版本统一定义于 [`SINGBOX_VERSION`](SINGBOX_VERSION)），提供 `linux/arm64`、`amd64`、`arm` 三架构官方预编译包，任何人都能编出逐字节一致的二进制；作者私钥仅在本地离线签名，不进仓库也不存 Actions Secret，CI 验签和哈希逐字节一致后才附到 Release。
+   - 路由器一键更新先验签、算空间、备份旧版与配置、脱离 procd cgroup 替换重启（重启前暂存会话免重新登录），再执行 3 分钟 5 项自检，失败或换版中途断电均可自动补回旧版；面板「软件更新」同步展示内置内核版本并检测上游 `sing-box` 新版动态。
 
 ---
 
 ## 三、快速安装与构建
 
 - **系统要求**：OpenWrt 25.12（使用 `apk` 包管理，支持 nftables TProxy）
-- **预编译架构**：目前 Release 仅提供 `linux/arm64`（在小米 AX3000T 上测试），其他架构请按方式二自行编译
+- **预编译架构**：官方 Release 直接提供 **`linux/arm64`、`linux/amd64`、`linux/arm`（ARMv7）** 三架构离线签名包（已在小米 AX3000T `arm64` 上长期自用验证），其他架构请按方式二自行编译
 - **🤖 AI 代劳部署**：不想手动敲命令？直接把 **[`docs/AI-DEPLOY.md`](docs/AI-DEPLOY.md)** 发给你的 AI 助手，按内置防断网流程全自动体检、验签、部署并验收。
 
 ### 方式一：下载预编译二进制安装（推荐）
@@ -139,7 +139,7 @@ apk add kmod-sched-cake kmod-ifb tc-tiny fping
 
 #### 2. 放入程序与配套文件
 
-1. 前往 [GitHub Releases](https://github.com/sprigly/tinylane/releases) 下载最新版 `tinylane-<版本>-linux-arm64`（或 `.gz` 解压），放置到 `/usr/bin/tinylane` 并加执行权限：
+1. 前往 [GitHub Releases](https://github.com/sprigly/tinylane/releases) 下载对应架构的最新正式版 `tinylane-<版本>-linux-<arm64|amd64|arm>`（或 `.gz` 解压），放置到 `/usr/bin/tinylane` 并加执行权限：
    ```sh
    chmod +x /usr/bin/tinylane
    ```
@@ -181,20 +181,20 @@ tinylane-safe-apply confirm  # 取消回滚并恢复开机自启
 
 ### 方式二：从源码本地编译与可复现构建
 
-编译需要 **Go 1.25+**（官方发布版固定使用 **Go 1.27.4**）与 **sing-box `v1.14.4`** 源码。编译标签：`with_quic,with_clash_api,with_gvisor,with_utls`。
+编译需要 **Go 1.25+**（官方发布版固定使用 **Go 1.27.4**）与 **sing-box `v1.14.11`** 源码。编译标签：`with_quic,with_clash_api,with_gvisor,with_utls`。
 
 ```sh
-# 1. 拉取 sing-box v1.14.4 源码
-git clone --depth 1 --branch v1.14.4 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+# 1. 拉取 sing-box v1.14.11 源码
+git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git /tmp/sing-box
 
-# 2. 编译 linux/arm64（其他架构改 GOARCH 即可）
+# 2. 编译 linux/arm64（x86_64 改 GOARCH=amd64，ARMv7 改 GOARCH=arm）
 SB=/tmp/sing-box OUT=out/tinylane-linux-arm64 GOARCH=arm64 sh build.sh
 
 # 3. 可选：把远程运维网段编译期写死进二进制（逗号分隔，任何配置都无法删除）
 TL_BUILTIN_BYPASS=203.0.113.10/32,10.0.0.0/24 SB=/tmp/sing-box GOARCH=arm64 sh build.sh
 
 # 4. 可复现构建校验（对比仓库内离线签名清单 release-sigs/v<版本>/）
-V=0.6.0; mkdir -p dist
+V=0.7.0; mkdir -p dist
 TL_RELEASE=1 SB=/tmp/sing-box OUT=dist/tinylane-$V-linux-arm64 GOARCH=arm64 sh build.sh
 gzip -9 -n -k dist/tinylane-$V-linux-arm64
 (cd dist && sha256sum tinylane-* | diff - ../release-sigs/v$V/SHA256SUMS-arm64.txt && echo 一致)
@@ -211,29 +211,27 @@ gzip -9 -n -k dist/tinylane-$V-linux-arm64
 - **总开关**：面板顶部一键关闭「启用代理」后立刻撤销透明代理与 DNS 接管，全家直连上网，面板照常可访问。
 
 ### 4.2 订阅、节点、自动出口识别与动态分组
-- **多格式订阅、协议与链式落地（0.6.0+）**：支持 Clash / mihomo YAML（含 `dialer-proxy`）、sing-box JSON、Base64 / 明文分享链接与表单添加（内置 `IP:端口:用户:密码` 一键拆分）；支持 **Hysteria2（含自动 MTU 修正）、VLESS（Reality / WS / gRPC / HTTPUpgrade）、VMess、Trojan、Shadowsocks（obfs / v2ray-plugin）、TUIC、AnyTLS、SOCKS5、HTTP(S)**；支持任意节点设置前置链式代理（`detour`，自动拦截循环引用并省略落地域名本地解析防污染）与按需导出全协议标准分享链接（`/state` 零密钥暴露）。
-- **安全导入、差异预览与实时流量**：可设每天 / 每周定时更新；更新前展示新增 / 移除 / 变更差异，按关键词自动过滤「剩余流量」「到期时间」等假节点；自动解析 `Subscription-Userinfo` 响应头展示流量进度条与到期预警，并叠加本地代理节点实时流量自动刷新、后台同步机场后自动校准；手动添加的节点与链式配置永久保留不被覆盖；支持 Clash 证书 SHA256 指纹自动转换为 sing-box 公钥固定。
-- **自动出口检测、11 项解锁探测与快捷筛选**：新导入或参数变更的节点自动串行探测一次实际出口 IP、国家地区与运营商，按节点参数指纹缓存；支持按需 4 并发一键探测 11 项 AI 与流媒体解锁（ChatGPT / Claude / Gemini / Google 搜索 + Netflix / Disney+ / YouTube / TikTok / Spotify / Bilibili / 动画疯），以及节点搜索、隐藏超时、顶部快捷「＋ 添加」、「优先级 / 按延迟」切换与一键「按延迟重排」固化故障切换顺序。
-- **动态分组**：每个组 = **手选成员（拖拽排优先级）+ 名称包含自动加入 − 名称包含排除**，订阅更新或删节点后自动重算成员。
+- **多格式订阅、全协议与链式落地（0.7.0+）**：支持 Clash / mihomo YAML（含 `dialer-proxy`）、sing-box JSON、Base64 / 明文多行批量分享链接、WireGuard `.conf` 一键解析与 SOCKS5 / HTTP 落地表单；支持 **Hysteria2（含端口跳跃、MTU 修正与全局默认上下行带宽兜底）、WireGuard、Snell（v4 / v6）、VLESS（Reality / WS / gRPC / HTTPUpgrade）、VMess、Trojan、Shadowsocks（obfs / v2ray-plugin）、TUIC、AnyTLS、SOCKS5、HTTP(S)**；支持任意节点设置前置链式代理（`detour`）与离线 **SVG 二维码 / 标准分享链接**按需导出（`/state` 零密钥暴露）。
+- **安全导入、聚合订阅下发与实时流量**：订阅支持自定义拉取路由（自动 / 强制代理 / 仅直连）与 User-Agent；更新前展示新增 / 移除 / 变更差异并自动过滤信息假节点；解析 `Subscription-Userinfo` 展示实时流量进度条与后台校准；内置**局域网聚合订阅下发**（独立随机 Token，支持 Base64 / Clash YAML / sing-box JSON 扫码同步家里节点库）。
+- **自动出口检测、12 项解锁与 IP 类型识别**：新导入或变更节点自动串行探测出口 IP、国家与运营商；支持按需 4 并发一键探测 **12 项 AI 与流媒体解锁**（含 Meta AI / ChatGPT / Claude / Gemini / Netflix / Disney+ 等）与出口 **IP 类型**（家宽 / 移动 / 机房 / 代理段）；支持节点搜索、隐藏超时、按延迟重排。
+- **三种策略组与动态成员**：支持 **故障切换（`failover`）、自动测速选优（`urltest`，按最低延迟与防抖容差选路）与手动选择（`select`）**；每个组 = 手选成员 + 名称包含自动加入 − 名称包含排除，订阅更新自动重算。
 
 ### 4.3 看门狗双层探测、快速切换与断网保护
 - **延迟 + 吞吐双检测**：常规轮询测 `generate_204` 延迟，并按间隔经专用隐藏组 `tl-probe` 做小包下载 + 上传吞吐测试；高优先级节点连续恢复且测速达标后自动切回；手动锁定节点后暂停自动切换（默认 60 分钟）。
 - **快速切换（0.4.5+）**：当前节点单次探测失败即进入快速复测（默认 15 秒一次，30 秒内过半失败立即切走）；代理内核 20 秒内成批输出 QUIC / 握手超时日志时立即触发提前复测；顺带探测备用节点延迟，快速切走后 5 分钟内不切回防止抖动。
 - **上游断网判定与断网保护**：所有节点探测失败时会直连测试国内目标，宽带中断时不切不计数；开启分组「断网保护」后，组内节点全挂时宁可断开也不泄露到直连或其他线路。
 
-### 4.4 自定义规则、远程规则集与国内 IP 核内直连
-- **自定义规则**：支持按完整域名、域名后缀、关键词、正则、IP 段、端口、来源 IP 匹配，去向可选任意分组、节点、直连或拒绝；手机端长按拖动调整优先级；标为「📌 固定」的规则在全局代理和设备全局模式下也生效。
-- **远程规则集、在线预设库、后台进度下载与按设备去广告日志**：内置 `geosite-cn.srs` / `geoip-cn.srs` 支持自定义在线镜像源与更新周期；「添加规则集」按需拉取在线预设清单（[`presets/rulesets.json`](presets/rulesets.json)，4 大分类 22 项活跃轻量源，零路由器常驻内存）；规则集支持 `↑↓` 调序、独立启停开关、真实百分比平滑进度条与后台下载；拦截类规则集自动同步下发 DNS 层 `NXDOMAIN` 拦截并按设备统计今日拦截次数与明细（约 16 KB 固定内存，自动剥离私网 ECS 不外泄，支持误杀一键放行）。
-- **域名路由诊断（真实 `.srs`/`.json` 匹配）、快捷规则与规则导入**：支持输入任意域名（可选指定局域网设备）秒查本地 DNS、按真实内核顺序匹配自定义规则/远程规则集/`geosite-cn` 并给出最终出站；在连接列表里点 `⋯` 一键加直连或分组规则；支持粘贴或上传 Clash 规则行、域名列表或整份配置，预览确认后再导入。
-- **DNS 乐观缓存、自定义 Hosts、国内 IP 核内直连与屏蔽 QUIC**：「设置 → 网络优化 → DNS」开放 `optimistic` 乐观缓存（默认开，TTL 过期先 0ms 返回再后台刷新）、`cache_capacity` 缓存条目上限（默认 2048）与多行自定义静态 Hosts；规则模式下国内 IP 在防火墙层直接放行，支持一键屏蔽 QUIC（UDP 443）缓解海外流媒体断流与限速。
+### 4.4 自定义规则、远程规则集、防泄露与国内 IP 核内直连
+- **自定义规则与每日命中统计**：支持按完整域名、域名后缀、关键词、正则、IP 段、端口、来源 IP 匹配，支持拖拽排序、`📌 固定优先` 与每条规则/规则集的 **今日命中次数（`今日 N 次`）** 实时统计。
+- **远程规则集、在线预设库、后台进度下载与按设备去广告日志**：内置 `geosite-cn.srs` / `geoip-cn.srs` 支持自定义在线镜像与周期；「添加规则集」按需拉取在线预设清单（[`presets/rulesets.json`](presets/rulesets.json)，零路由器常驻内存）；支持 `↑↓` 调序、独立开关、平滑进度条后台下载与按设备 DNS 广告拦截明细。
+- **严格防 DNS 泄露、公网 IPv6 防泄露与加密 DNS**：默认开启 **严格防 DNS 泄露**（未知域名不再试探国内 DNS，直接走海外加密 DNS）与 **拦截公网 IPv6 直出**（nftables `forward_v6` 拦截 `2000::/3` 公网出站并 0ms 回退代理 IPv4，保留内网 IPv6）；支持 **DoH / DoQ / DoH3 / DoT** 上游、**8 项上游 DNS 实时测速对比**、乐观缓存、`/tmp` 缓存持久化（热重载不丢缓存）、缓存上限与自定义静态 Hosts。
+- **核内直连排除/追加段、局域网代理与场景优化**：规则模式下国内 IP 经 nft `@cn4` 核内直连，支持 **核内直连排除段**（如腾讯云海外 `43.168.0.0/14`）与 **核内直连追加段**（如阿里云国内 `8.134/8.140`），且排除优先于追加；内置一键 **屏蔽 QUIC**、**BT / PT 防偷跑直连**、**DNS 防抢答（屏蔽外部 DoT 853）**、**异地组网避让（Tailscale / ZeroTier）** 与仅绑定 LAN IP 的 **局域网 HTTP / SOCKS5 混合代理端口**。
+- **域名路由诊断（真实 `.srs`/`.json` 匹配）、快捷规则与规则导入**：支持输入任意域名（可选指定局域网设备）秒查本地 DNS、按真实内核顺序匹配自定义规则/远程规则集/追加与排除段并给出最终出站；支持连接页一键加规则与 Clash 规则/域名列表导入。
 
-### 4.5 设备三态管理、按设备分流与访客管控
-- **自动发现与三态展示**：结合 `hostapd`、`ip neigh`、DHCP 租约与出站流量区分 **在线 / 休眠 / 离线**，自动清理离线超过 2 分钟设备的残留连接；实时展示设备类型、Wi‑Fi 频段与信号强度、含内核直连在内的今日流量。
-- **按设备指定模式**（自动绑定并按 MAC 追踪变化的 DHCP IP，自定义规则始终优先）：
-  - `跟随全局` / `全局代理` / `全局直连`；
-  - **国内直连，国外走某组**：国内站点与国内 IP 照常核内直连，海外走指定分组（如手机走美国组、Mac 走日本组）；
-  - **全部走组（含国内）**：该设备全部流量走指定分组。
-- **访客、拉黑与踢下线**：按 MAC 标为访客（仅直连）、可选「新设备默认算访客」；支持防火墙层拉黑、Wi‑Fi 踢下线（单次断开或禁止重连 5 分钟 / 1 小时 / 24 小时），并拦截对当前登录设备自身的误操作。
+### 4.5 设备三态管理、MAC 绑定分流、7 日趋势与家长控制
+- **自动发现、三态展示与 7 日分流统计**：结合 `hostapd`、`ip neigh`、DHCP 租约与出站流量区分 **在线 / 休眠 / 离线** 并自动清理离线残留连接；设备卡片直观展示今日流量、**直连 / 代理流量占比条**，点击展开 **近 7 天每日分流堆叠柱状图**。
+- **按 MAC 绑定设备模式**（原生写入 `source_mac_address` 与 nft `@nobypass_mac` / `@direct_mac`，DHCP 换 IP 自动跟随无需静态租约）：支持 `跟随全局`、`全局代理`、`全局直连`、**国内直连·国外走某组** 与 **全部走组（含国内）**。
+- **家长控制、WOL 唤醒与访客管控**：支持单设备 **临时暂停上网（30 分 / 1 小时 / 2 小时）与跨午夜每日定时断网**、**局域网 WOL 一键网络唤醒**、访客标记与「新设备默认算访客」、防火墙拉黑与 Wi‑Fi 踢下线，并自动防止误操作当前登录设备。
 
 ### 4.6 实时连接、24 小时历史、广告拦截日志与 48 小时曲线
 - **5 标签日志中心、一键网络体检与断流**：日志页采用 `设备 · 连接 · 24h · 拦截 · 事件` 5 等分标签与右上角「网络体检」「诊断域名」入口（支持一键 5 项并发实测国内直连、海外代理、本地 DNS、主线路出口与系统内存）；支持按设备或全部查看、关键词搜索、暂停滚动、单条 / 按设备 / 一键全部断开连接、按常见应用归类，以及按设备筛选今日 DNS 广告拦截记录并一键放行误杀域名；防火墙层放行的国内连接标注为「内核直连」并经 DNS 反查补齐域名。
@@ -242,7 +240,11 @@ gzip -9 -n -k dist/tinylane-$V-linux-arm64
 ### 4.7 可选增强：cake-autorate 智能限速与访客 Wi-Fi
 - **国内直连优化（cake-autorate）**：WAN 口启用 CAKE 队列并配合 [cake-autorate](https://github.com/lynxthecat/cake-autorate) 按延迟动态调速，缓解满载下载时的卡顿；面板内置受低内存保护的测速功能并自动填入建议值（共享/剧烈波动宽带建议保持关闭）；支持调整直连 TCP 拨号超时。
 - **独立访客 Wi‑Fi**：一键创建独立 SSID、网桥 `br-tlguest` 与隔离防火墙区（仅放行外网及 DHCP/DNS，隔离 LAN 与访客间互访，天然仅直连）。开启时自动校验主 Wi‑Fi `hostapd` 状态与远程运维链路 ping，任一项异常自动撤回。
-- **零 SDK Webhook 异常推送**：填入链接即可自动适配 Bark / 飞书 / 企业微信 / 钉钉 / Telegram / ntfy / 通用 JSON，按需推送系统异常、订阅更新失败与自动升级消息，内置 30 秒去重与每小时限流。
+- **零 SDK Webhook 异常推送、配置时光机、WebDAV 云端加密备份与脱敏诊断**：
+  - Webhook 自动适配 Bark / 飞书 / 企业微信 / 钉钉 / Telegram / ntfy / 通用 JSON，内置 30 秒去重与每小时限流；
+  - **配置时光机** 自动保留最近 10 份配置快照，支持差异摘要与一键回滚；
+  - **WebDAV 云端加密备份**（纯 Go `AES-256-GCM + gzip`，兼容坚果云 / Alist / Nextcloud / 群晖）支持手动与每日 04:15 自动加密备份、一键校验恢复；
+  - **一键脱敏诊断报告** 在本地生成完整排障摘要并自动打码所有密码、密钥、UUID、订阅链接与公网 IP，绝不自动上传。
 
 ### 4.8 GitHub 版本检测、离线验签与自检回退更新
 - **自动与手动检查（SemVer 发行规范）**：支持自定义检查频率（默认每小时，可选 1 / 6 / 12 / 24 小时，接入 GitHub `ETag` 条件缓存免消耗限额），遵循 [`docs/RELEASING.md`](docs/RELEASING.md) 规范（正式版与滚动 `Prerelease-Alpha` 测试入口双公钥严格隔离，按版本号原子校验清单）；有新版时弹窗展示更新说明，支持「立即更新 / 今晚 4:00 更新 / 稍后 / 跳过这个版本」。
@@ -260,7 +262,7 @@ flowchart TD
     LAN --> ACCT["nftables（table inet tinylane_acct · 纯流量计数）"]
 
     NFT -->|"国内 IP (@cn4) / 运维绕过 / 访客 / IPv6"| DIRECT["Linux 内核直连转发（不经代理内核）"]
-    NFT -->|"其余 TCP / UDP 流量（TProxy :7893）"| CORE["tinylane run（精简 sing-box 1.14.4 内核 · OOM -800）"]
+    NFT -->|"其余 TCP / UDP 流量（TProxy :7893）"| CORE["tinylane run（精简 sing-box 1.14.11 内核 · OOM -800）"]
 
     DNS["dnsmasq（LAN DNS）"] -->|"上游 127.0.0.1#1053"| CORE
     CORE -->|"只读 DNS 应答旁路（rdns.sock）"| DAEMON["tinylane daemon（守护进程 · OOM -500）"]
@@ -357,10 +359,10 @@ A：「内核内存上限」调节的是 Go 运行时的软上限 `GOMEMLIMIT`�
 
 ### 已知局限
 
-- **暂不支持 IPv6 代理**：IPv6 流量不经过 TinyLane，DNS 对 `AAAA` 记录直接回空。
+- **暂不支持 IPv6 透明代理（已内置防泄露拦截）**：DNS 对 `AAAA` 记录回空，且默认开启 nftables `forward_v6` 拦截非访客/非直连设备发往公网 `2000::/3` 的 IPv6 出站（保留内网 IPv6），避免双栈网站暴露真实国内 IPv6。
 - **运行记录仅存内存**：连接历史、设备活动记录与 48 小时曲线在路由器重启后清空。
 - **内存实测范围有限**：文首内存数据为作者在小米 AX3000T 家庭日常负载下的观测值，尚未覆盖高并发大连接数长时间压测，也未与 OpenClash 做同机对比基准。
-- **预编译架构**：预编译 Release 目前仅提供 `linux/arm64`，其他架构请按第三节自行编译。
+- **预编译架构**：预编译 Release 提供 `linux/arm64`、`linux/amd64`、`linux/arm`（ARMv7）三架构，其他架构（如 MIPS / RISC-V）请按第三节自行编译。
 - **安全试运行边界**：`tinylane-safe-apply` 计时器是普通后台进程，如果路由器彻底卡死但未重启，无法保证按时回滚。
 
 ---

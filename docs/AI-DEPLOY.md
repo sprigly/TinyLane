@@ -79,7 +79,7 @@ ps w | grep -iE 'tinylane|sing-box|clash|mihomo|xray|v2ray' | grep -v grep || ec
 
 | 检查项 | 合格条件 | 不满足时的处理 |
 |---|---|---|
-| **CPU 架构** | `aarch64`（对应预编译 `linux/arm64`） | 其他架构（`x86_64` / `armv7l` / `mips` 等）无法使用预编译包，必须告知用户并转去本机/构建机按 `README.md` 的 `build.sh` 交叉编译（改 `GOARCH`）。 |
+| **CPU 架构** | `aarch64`→`arm64`、`x86_64`→`amd64`、`armv7l`/`armhf`→`arm`（均提供官方预编译签名包） | 其他架构（如 `mips` / `riscv64`）无预编译包，必须告知用户并转去本机/构建机按 `README.md` 的 `build.sh` 交叉编译（改 `GOARCH`）。 |
 | **系统版本** | OpenWrt 25.12（`apk` + `nftables`） | 若为旧版 `opkg`（如 OpenWrt 23.05/24.10），依赖安装命令需改为 `opkg update && opkg install ...`，且先告知用户官方主要在 25.12 测试。 |
 | **闪存余量** | `/overlay` 可用 ≥ **30 MB**（解压后主程序约 26.7 MB） | 余量不足时**立即停止**，告知用户清理旧包或说明空间差额，切勿强行写满 `/overlay`。 |
 | **内存余量** | `MemTotal` ≥ 128 MB，`MemAvailable` ≥ 55 MB | 低于 55 MB 时提示用户先关闭非必要插件；TinyLane 默认软上限内核 40 MB + 守护进程 24 MB。 |
@@ -129,24 +129,30 @@ nft --version
 ```sh
 mkdir -p /tmp/tl-install && cd /tmp/tl-install
 
-# 1. 查询最新正式版版本号（只取 Formal Latest，不含 Pre-release）
+# 1. 自动映射路由器架构（arm64 / amd64 / arm）并查询最新正式版版本号
+case "$(uname -m)" in
+  aarch64|arm64) ARCH="arm64" ;;
+  x86_64|amd64)  ARCH="amd64" ;;
+  armv7*|armhf)  ARCH="arm" ;;
+  *) echo "ERROR: 不支持的预编译架构 $(uname -m)"; exit 1 ;;
+esac
 VER=$(curl -fsSL https://api.github.com/repos/sprigly/tinylane/releases/latest \
   | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -n 1)
 [ -n "$VER" ] || { echo "ERROR: 无法获取最新版本"; exit 1; }
-echo "Target formal version: v${VER}"
+echo "Target formal version: v${VER} (linux/${ARCH})"
 
 BASE="https://github.com/sprigly/tinylane/releases/download/v${VER}"
-curl -fsSL -o "tinylane-${VER}-linux-arm64.gz" "${BASE}/tinylane-${VER}-linux-arm64.gz"
-curl -fsSL -o "SHA256SUMS-arm64.txt" "${BASE}/SHA256SUMS-arm64.txt"
-curl -fsSL -o "SHA256SUMS-arm64.txt.sig" "${BASE}/SHA256SUMS-arm64.txt.sig"
+curl -fsSL -o "tinylane-${VER}-linux-${ARCH}.gz" "${BASE}/tinylane-${VER}-linux-${ARCH}.gz"
+curl -fsSL -o "SHA256SUMS-${ARCH}.txt" "${BASE}/SHA256SUMS-${ARCH}.txt"
+curl -fsSL -o "SHA256SUMS-${ARCH}.txt.sig" "${BASE}/SHA256SUMS-${ARCH}.txt.sig"
 ```
 
 ### 方式 B：路由器在中国大陆直连 GitHub 较慢或超时（推荐 AI 用本地中转！）
 
 如果 AI 自己所在的机器能顺畅访问 GitHub，**直接先在 AI 本机下载以下文件并校验签名，再通过 `scp` 传到路由器的 `/tmp/tl-install/`**：
-- `tinylane-${VER}-linux-arm64.gz`
-- `SHA256SUMS-arm64.txt`
-- `SHA256SUMS-arm64.txt.sig`
+- `tinylane-${VER}-linux-${ARCH}.gz`
+- `SHA256SUMS-${ARCH}.txt`
+- `SHA256SUMS-${ARCH}.txt.sig`
 - 仓库 `files/` 目录（可通过 `git clone --depth 1 --branch v${VER} https://github.com/sprigly/tinylane.git` 或 tarball 获取）
 
 ### 强制校验签名与 SHA256（可在路由器或 AI 本机执行，二选一必做！）
@@ -159,8 +165,8 @@ if command -v openssl >/dev/null 2>&1; then
   PUB_B64="vhFLnHxnQ4g3mnGRf8Yjw/mB7myftoeGWXyyasc2eKI="
   { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; printf '%s' "$PUB_B64" | base64 -d; } > pub.der
   openssl pkey -pubin -inform DER -in pub.der -out pub.pem
-  base64 -d SHA256SUMS-arm64.txt.sig > sig.bin
-  openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in SHA256SUMS-arm64.txt -sigfile sig.bin
+  base64 -d "SHA256SUMS-${ARCH}.txt.sig" > sig.bin
+  openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in "SHA256SUMS-${ARCH}.txt" -sigfile sig.bin
   rm -f pub.der pub.pem sig.bin
 else
   echo "ERROR: 当前环境缺少 openssl，请在 AI 本机完成 Ed25519 验签后再传给路由器"
@@ -168,17 +174,17 @@ else
 fi
 
 # 2. 校验 .gz 哈希，解压后校验可执行文件哈希
-grep "\.gz$" SHA256SUMS-arm64.txt | sha256sum -c -
-gzip -dc "tinylane-${VER}-linux-arm64.gz" > "tinylane-${VER}-linux-arm64"
-grep -v "\.gz$" SHA256SUMS-arm64.txt | sha256sum -c -
+grep "\.gz$" "SHA256SUMS-${ARCH}.txt" | sha256sum -c -
+gzip -dc "tinylane-${VER}-linux-${ARCH}.gz" > "tinylane-${VER}-linux-${ARCH}"
+grep -v "\.gz$" "SHA256SUMS-${ARCH}.txt" | sha256sum -c -
 
 # 3. 安装二进制并确认可执行与版本一致
-mv "tinylane-${VER}-linux-arm64" /usr/bin/tinylane
+mv "tinylane-${VER}-linux-${ARCH}" /usr/bin/tinylane
 chmod 755 /usr/bin/tinylane
 /usr/bin/tinylane version
 ```
 
-> 预期输出：`tinylane <VER>, sing-box 1.14.4`
+> 预期输出：`tinylane <VER>, sing-box 1.14.11`
 
 ---
 
@@ -339,8 +345,9 @@ logread -e tinylane | tail -n 15
 4. **用户下一步操作引导**：
    - 打开面板 → **「订阅 → ＋ 添加订阅」** 粘贴订阅链接并应用（节点会自动加入「主线路」）。
    - 如需全屋去广告或分流规则，去 **「设置 → 分流规则 → ＋ 添加规则集」** 直接点选在线预设（22 项，零常驻内存）。
-   - 如需解锁 AI / 流媒体落地，去 **「节点 → ＋ 添加 → SOCKS5 / HTTP 落地」** 配置链式代理。
-   - 去 **「日志 → 网络体检」** 一键 5 项并发确认国内直连、海外代理、本地 DNS、出口 IP 与内存全部绿色。
+   - 如需解锁 AI / 流媒体落地，去 **「节点 → ＋ 添加」** 粘贴 WireGuard / Snell / 分享链接或配置 SOCKS5 / HTTP 链式代理。
+   - 去 **「日志 → 网络体检」** 一键 6 项并发确认国内直连、海外代理、本地 DNS、出口 IP、IPv6/DNS 防泄露与内存全部绿色。
+   - 推荐去 **「设置 → 系统与更新 → WebDAV 云端备份」** 配置加密备份，换机或重置路由器后可一键还原配置。
    - 后续升级无需再用 SSH，直接在 **「设置 → 系统与更新」** 一键完成带验签与自动回滚的 OTA 升级。
 
 ---
