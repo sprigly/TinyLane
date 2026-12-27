@@ -1,0 +1,2 @@
+9b6d7f7afcb3d1fb0aeedc1ba6fcd38123eafef0ea469ca962581219c2cb55b8  tinylane-0.7.0-linux-amd64
+7fc12f3a67a472e0bb13e4f11603a2649c65c30306e7fc08f6faf89c28e8f336  tinylane-0.7.0-linux-amd64.gz
