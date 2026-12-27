@@ -2287,6 +2287,11 @@ func applyGroupFields(gm map[string]any, in map[string]json.RawMessage, isNew bo
 	}
 	if t := gets(in, "type"); t != "" {
 		gm["type"] = t
+		if t != "urltest" {
+			delete(gm, "interval")
+			delete(gm, "tolerance")
+			delete(gm, "url")
+		}
 	}
 	for _, k := range []string{"filter", "exclude", "label", "interval", "url"} {
 		if _, ok := in[k]; ok {

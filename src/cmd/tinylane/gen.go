@@ -307,12 +307,8 @@ func buildSingBox(c *Config) (M, error) {
 	if len(mixedTags) > 0 {
 		add(M{"inbound": mixedTags, "action": "resolve", "strategy": "ipv4_only"})
 	}
-	if len(c.CNBypassInclude) > 0 {
-		// 追加未收录进 geoip-cn 的国内云段（如阿里云国内 8.134/8.140）直接走直连
-		add(M{"ip_cidr": c.CNBypassInclude, "outbound": "direct"})
-	}
 	if len(c.CNBypassExclude) > 0 {
-		// 排除被误判进 geoip-cn 的海外云段（如腾讯云海外 43.168.0.0/14）：跳过 geoip-cn 直连，走设备国外组或默认主组
+		// 排除被误判进 geoip-cn 的海外云段（如腾讯云海外 43.168.0.0/14）：优先于追加段与 geoip-cn，走设备国外组或默认主组（与 nft nobypass4 顺序一致）
 		for _, g := range sortedKeys(devIntlMAC) {
 			add(M{"source_mac_address": uniq(devIntlMAC[g]), "ip_cidr": c.CNBypassExclude, "outbound": g})
 		}
@@ -320,6 +316,10 @@ func buildSingBox(c *Config) (M, error) {
 			add(M{"source_ip_cidr": uniq(devIntlIP[g]), "ip_cidr": c.CNBypassExclude, "outbound": g})
 		}
 		add(M{"ip_cidr": c.CNBypassExclude, "outbound": c.MainGroup})
+	}
+	if len(c.CNBypassInclude) > 0 {
+		// 追加未收录进 geoip-cn 的国内云段（如阿里云国内 8.134/8.140）直接走直连
+		add(M{"ip_cidr": c.CNBypassInclude, "outbound": "direct"})
 	}
 	add(M{"rule_set": []string{rsIP}, "outbound": "direct"})
 	// 8. 设备=国外走某组：排在国内直连之后、默认出口之前（nft 层不进 nobypass_src，国内 IP 照常内核直连）

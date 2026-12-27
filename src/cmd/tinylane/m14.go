@@ -207,20 +207,28 @@ func webdavReq(ctx context.Context, cfg WebDAVConf, method, target string, body 
 }
 
 func webdavEnsureDir(ctx context.Context, cfg WebDAVConf) error {
-	dirURL, err := webdavBuildURL(cfg.URL, webdavDirName(cfg.Dir), "")
-	if err != nil {
-		return err
-	}
-	code, _, err := webdavReq(ctx, cfg, "MKCOL", dirURL, nil, nil)
-	if err != nil {
-		return fmt.Errorf("连接 WebDAV 失败：%v", err)
-	}
-	// 201 创建成功，405/301/200/409(部分实现目录已存在时返回) 均视为可用，再由后续 PROPFIND/PUT 最终确认
-	if code == 401 || code == 403 {
-		return fmt.Errorf("WebDAV 认证失败（HTTP %d），请检查账号与应用密码", code)
-	}
-	if code >= 500 {
-		return fmt.Errorf("WebDAV 服务器异常（HTTP %d）", code)
+	dir := webdavDirName(cfg.Dir)
+	var cur []string
+	for _, s := range strings.Split(dir, "/") {
+		if s == "" || s == "." || s == ".." {
+			continue
+		}
+		cur = append(cur, s)
+		dirURL, err := webdavBuildURL(cfg.URL, strings.Join(cur, "/"), "")
+		if err != nil {
+			return err
+		}
+		code, _, err := webdavReq(ctx, cfg, "MKCOL", dirURL, nil, nil)
+		if err != nil {
+			return fmt.Errorf("连接 WebDAV 失败：%v", err)
+		}
+		// 201 创建成功，405/301/200/409(部分实现目录已存在时返回) 均视为可用，再由后续 PROPFIND/PUT 最终确认
+		if code == 401 || code == 403 {
+			return fmt.Errorf("WebDAV 认证失败（HTTP %d），请检查账号与应用密码", code)
+		}
+		if code >= 500 {
+			return fmt.Errorf("WebDAV 服务器异常（HTTP %d）", code)
+		}
 	}
 	return nil
 }
@@ -706,8 +714,11 @@ func (p *Panel) routesM14() map[string]handler {
 				if origPanel != nil {
 					m["panel"] = origPanel
 				}
-				if m["webdav"] == nil && origWD != nil {
-					m["webdav"] = origWD
+				if origWD != nil {
+					rwm, _ := m["webdav"].(map[string]any)
+					if rwm == nil || strings.TrimSpace(str(rwm, "url")) == "" {
+						m["webdav"] = origWD
+					}
 				}
 				return nil
 			}); err != nil {

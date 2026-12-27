@@ -126,6 +126,7 @@ V.ov=()=>{const st=S.st,g=grp(st.main_group)||st.groups[0],n=g?.now||'—',nd=no
  const callout=held
   ?`<div class="callout">${dsvg('lock')}<div class="co-tx">手动锁定至 <b>${tfmt(g.hold_until)}</b> 后恢复自动</div>${giMain>=0?`<button class="btn" style="height:26px;font-size:12px;padding:0 10px" data-auto="${giMain}">恢复自动</button>`:''}</div>`
   :mg?`<div class="callout dl" data-go="nd">${dsvg('arrow')}<div class="co-tx">${esc(gl(mg))} · <b>${esc(mg.now||'—')}</b></div>${nodeBy(mg.now).health?.delay?`<span class="co-ms mono">${nodeBy(mg.now).health.delay} ms</span>`:''}<span style="opacity:.6">›</span></div>`
+  :g?.type=='urltest'?`<div class="callout">${dsvg('pulse')}<div class="co-tx">自动测速选优中 · 间隔 ${esc(g.interval||'5m')}</div></div>`
   :`<div class="callout">${dsvg('pulse')}<div class="co-tx">看门狗正常守护 · ${ago(g?.last_check)}检测</div></div>`;
  const subWarn=(()=>{for(const s of st.subs||[]){const dl=subLiveOf(s.name),u=(s.sub_up||0)+(s.sub_down||0)+(dl.up||0)+(dl.down||0),tot=s.sub_total>0?s.sub_total:(s.quota_gb>0?s.quota_gb*1073741824:0),pct=tot>0?Math.round(u/tot*100):0,days=s.sub_expire>0?Math.ceil((s.sub_expire-Date.now()/1e3)/86400):null;
   if(tot>0&&pct>=90)return `订阅「${s.name}」流量已用 ${pct}% · ${fmtB(u)} / ${fmtB(tot)}`;
@@ -148,7 +149,7 @@ ${subWarn?`<div class="callout dl" style="margin-bottom:12px" data-go="sb">${dsv
    <div class="hero-top"><span class="hero-ey">${esc(gl(g)||'主线路')} · 当前主力出口</span><span class="sp"></span><button class="btn soft" style="height:28px;font-size:12px;padding:0 11px" data-go="nd">切换节点 ›</button></div>
    <div class="hero-node">
     <div class="hero-main"><div class="hero-name">${esc(n)}</div><div class="hero-tags">${ptag(nd.type)}${nd.detour?`<span class="tag t-warn">链式 → ${esc(lab(nd.detour))}</span>`:''}${egTag(nd)}${h.heavy_at?`<span class="mut tp">↓${kb(h.down_kbps)} ↑${kb(h.up_kbps)}</span>`:''}</div></div>
-    <div class="hero-lat"><div class="lat-badge big ${latCls(h)}">${h.delay?h.delay+' ms':h.delay_at?'超时':'—'}</div><small>${g?.type=='failover'?(held?'手动锁定':'自动切换'):'手动模式'}</small></div>
+    <div class="hero-lat"><div class="lat-badge big ${latCls(h)}">${h.delay?h.delay+' ms':h.delay_at?'超时':'—'}</div><small>${g?.type=='failover'?(held?'手动锁定':'自动切换'):g?.type=='urltest'?'自动选优':'手动模式'}</small></div>
    </div>
   </div>
   <div class="hero-right">
@@ -185,7 +186,7 @@ V.nd=()=>{const st=S.st,byLat=S.ndSort=='lat',ng=st.groups.length,flt=!!(S.ndQ.t
  if(!col){
   if(!eff.length&&flt){
    listHTML='<p class="mut sm2" style="padding:10px 2px">没有匹配的节点</p>';
-  }else if(byLat||trunc||flt){
+  }else if(byLat||trunc||flt||ut){
    const ordered=byLat?[...eff].sort((a,b)=>dVal(a)-dVal(b)):eff;
    listHTML=`<div class="alist">${pickVis(ordered).map(([n,i])=>row(n,i,g.auto.includes(n),1)).join('')}</div>`;
   }else{
@@ -234,16 +235,17 @@ function devBtns(d){const b=[];
  if(d.ip&&(d.online||d.state=='sleep'))b.push(`<button class="btn soft" data-dm="${esc(d.ip)}">指定模式</button>`);
  if(d.ip)b.push(`<button class="btn" data-vc="${esc(d.ip)}" data-vo="${d.online?1:0}">查看连接</button>`);
  return b.length?`<div class="dev-acts">${b.join('')}</div>`:''}
-function devSplitHTML(d){const tot=(d.today_up||0)+(d.today_down||0);if(!tot&&!(d.hist7&&d.hist7.length))return'';
- const px=Math.min(tot,(d.proxy_up||0)+(d.proxy_down||0)),pp=tot?Math.round(px/tot*100):0,dp=100-pp;
+function devSplitHTML(d){const tot=(d.today_up||0)+(d.today_down||0),hasH=!!(d.hist7&&d.hist7.length);if(!tot&&!hasH)return'';
+ const px=Math.min(tot,(d.proxy_up||0)+(d.proxy_down||0)),pp=tot?Math.round(px/tot*100):0,dp=tot?100-pp:0;
  const key=d.mac||d.ip;
- return `<div class="dev-split"><div class="dev-split-hd"><span><span style="color:var(--ok)">直连 ${dp}%</span> · <span style="color:var(--acc)">代理 ${pp}%</span>${px>0?' ('+fmtB(px)+')':''}</span>${d.hist7&&d.hist7.length?`<button class="btn ghost" data-dh7="${esc(key)}">7日趋势 ▸</button>`:''}</div><div class="dev-split-bar"><i style="width:${dp}%;background:var(--ok)"></i><i style="width:${pp}%;background:var(--acc)"></i></div></div>`}
+ const lbl=tot?`<span style="color:var(--ok)">直连 ${dp}%</span> · <span style="color:var(--acc)">代理 ${pp}%</span>${px>0?' ('+fmtB(px)+')':''}`:'<span class="mut">今日暂无流量</span>';
+ return `<div class="dev-split"${hasH?` data-dh7="${esc(key)}"`:' style="cursor:default"'}><div class="dev-split-hd"><span>${lbl}</span>${hasH?'<span class="btn ghost" style="padding:0 6px;height:22px;font-size:11.5px;pointer-events:none">7日趋势 ▸</span>':''}</div><div class="dev-split-bar">${dp>0?`<i style="width:${dp}%;background:var(--ok)"></i>`:''}${pp>0?`<i style="width:${pp}%;background:var(--acc)"></i>`:''}</div></div>`}
 function devHistSheet(d){if(!d)return;const h7=d.hist7||[],mx=Math.max(1,...h7.map(x=>x.total||0));
  const tot7=h7.reduce((a,x)=>a+(x.total||0),0),px7=h7.reduce((a,x)=>a+(x.proxy||0),0),pp7=tot7?Math.round(px7/tot7*100):0;
  const fmtS=b=>b>=1073741824?(b/1073741824).toFixed(1)+'G':b>=1048576?Math.round(b/1048576)+'M':b>=1024?Math.round(b/1024)+'K':b?b+'B':'0';
  sheet(`<h3>近 7 天流量 · ${esc(dname(d))}</h3><div class="mut up-meta">7 日总计 ${fmtB(tot7)} · 直连 ${100-pp7}% · 代理 ${pp7}% (${fmtB(px7)})</div>
-<div class="h7-box"><div class="h7-bars">${h7.map(x=>{const t=x.total||0,p=Math.min(t,x.proxy||0),dir=t-p,th=t?Math.max(6,Math.round(t/mx*100)):0,ph=t?Math.round(p/t*th):0,dh=Math.max(0,th-ph);
- return `<div class="h7-col"><span class="h7-val">${fmtS(t)}</span><div class="h7-track"><i class="h7-seg-p" style="height:${ph}%"></i><i class="h7-seg-d" style="height:${dh}%"></i></div><span class="h7-day">${esc(x.day)}</span></div>`}).join('')}</div>
+<div class="h7-box"><div class="h7-bars">${h7.map(x=>{const t=x.total||0,p=Math.min(t,x.proxy||0),th=t?Math.max(6,Math.round(t/mx*100)):0,ph=t&&p?Math.max(2,Math.round(p/t*th)):0,dh=t&&t>p?Math.max(2,th-ph):0;
+ return `<div class="h7-col"><span class="h7-val">${fmtS(t)}</span><div class="h7-track">${ph>0?`<i class="h7-seg-p" style="height:${ph}%"></i>`:''}${dh>0?`<i class="h7-seg-d" style="height:${dh}%"></i>`:''}</div><span class="h7-day">${esc(x.day)}</span></div>`}).join('')}</div>
 <div class="h7-leg"><span><i style="background:var(--ok)"></i>直连</span><span><i style="background:var(--acc)"></i>代理</span></div></div>
 <div class="card" style="margin-bottom:0">${[...h7].reverse().map(x=>{const t=x.total||0,p=Math.min(t,x.proxy||0),pp=t?Math.round(p/t*100):0;
  return `<div class="set"><span class="mono">${esc(x.day)}</span><span class="mono sm2">总 ${fmtB(t)} · 代理 ${fmtB(p)} (${pp}%)</span></div>`}).join('')}</div>
@@ -1161,7 +1163,7 @@ function webdavSheet(){const w=S.st.webdav||{};
      const r2=await act('/webdav/delete',{name:nm},'已删除云端备份',b);if(r2)loadList()})});
   }catch(e){box.innerHTML=`<p class="mut sm2 up-err">✗ ${esc(e.message)}</p>`;trNode(box)}};
  const payload=()=>({url:q('#wd_u').value.trim(),username:q('#wd_n').value.trim(),password:q('#wd_p').value,dir:q('#wd_d').value.trim(),keep:+q('#wd_k').value||10,enc_key:q('#wd_ek').value.trim(),auto_daily:sw.classList.contains('on')});
- q('#wd_sv').onclick=async e=>{const r=await act('/webdav/save',payload(),'WebDAV 设置已保存',e.target);if(r){S.st.webdav=r;loadList()}};
+ q('#wd_sv').onclick=async e=>{const r=await act('/webdav/save',payload(),'WebDAV 设置已保存',e.target);if(r){S.st.webdav=r;q('#wd_p').value='';q('#wd_ek').value='';if(r.has_password)q('#wd_p').placeholder=trText('已保存，留空不变');if(r.has_enc_key)q('#wd_ek').placeholder=trText('已保存口令，留空不变');if(r.url)loadList();else{const box=q('#wd_list');if(box){box.textContent=trText('保存 WebDAV 地址后可列出并恢复云端备份')}}}};
  q('#wd_ts').onclick=async e=>{const r=await act('/webdav/test',payload(),null,e.target);if(r)toast(`✓ 连接成功 · 远端已有 ${r.count||0} 份备份`)};
  q('#wd_bk').onclick=async e=>{const r=await act('/webdav/backup',{passphrase:q('#wd_ek').value.trim()},null,e.target);if(r){if(r.webdav)S.st.webdav=r.webdav;toast('✓ 已加密备份：'+r.item.name);loadList()}};
  q('#wd_rf').onclick=loadList;

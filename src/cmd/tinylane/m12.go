@@ -918,9 +918,6 @@ func diagnoseRuleEx(c *Config, host string, ips []string, srcIP, srcMAC string, 
 			skippedRS = append(skippedRS, "geosite-cn.srs")
 		}
 	}
-	if len(c.CNBypassInclude) > 0 && anyInCIDRs(ips, c.CNBypassInclude) {
-		return "核内直连追加段（直连）", "direct", skippedRS
-	}
 	if len(c.CNBypassExclude) > 0 && anyInCIDRs(ips, c.CNBypassExclude) {
 		if devEntry != nil && devEntry.Mode == "intl" {
 			g := devEntry.Group
@@ -930,6 +927,9 @@ func diagnoseRuleEx(c *Config, host string, ips []string, srcIP, srcMAC string, 
 			return "核内直连排除段（跳过 geoip-cn → 设备国外组）", g, skippedRS
 		}
 		return "核内直连排除段（跳过 geoip-cn 直连）", c.MainGroup, skippedRS
+	}
+	if len(c.CNBypassInclude) > 0 && anyInCIDRs(ips, c.CNBypassInclude) {
+		return "核内直连追加段（直连）", "direct", skippedRS
 	}
 	if cnHit {
 		return "内置规则：geoip-cn（国内 IP 直连）", "direct", skippedRS

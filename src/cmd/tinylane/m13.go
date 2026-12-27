@@ -664,6 +664,31 @@ func sbNodeToClashProxy(n Node) map[string]any {
 		m["password"] = str(ob, "password")
 		addTLS()
 		delete(m, "tls")
+	case "snell":
+		m["type"] = "snell"
+		m["psk"] = str(ob, "psk")
+		ver := num(ob, "version")
+		if ver == 0 {
+			ver = 4
+		}
+		m["version"] = ver
+		if uk := str(ob, "userkey"); uk != "" {
+			m["userkey"] = uk
+		}
+		if boolean(ob, "reuse") {
+			m["reuse"] = true
+		}
+		if ver == 4 {
+			if om := str(ob, "obfs_mode"); om != "" && om != "none" {
+				oo := map[string]any{"mode": om}
+				if oh := str(ob, "obfs_host"); oh != "" {
+					oo["host"] = oh
+				}
+				m["obfs-opts"] = oo
+			}
+		} else if md := str(ob, "mode"); md != "" {
+			m["mode"] = md
+		}
 	case "socks":
 		m["type"] = "socks5"
 		if u := str(ob, "username"); u != "" {
@@ -998,9 +1023,9 @@ func (d *Daemon) probeDNSUpstreams() map[string]any {
 // ---------------- 6. 一键生成本地自动脱敏诊断报告 ----------------
 
 var (
-	reDiagLink   = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|hy2|hysteria2|ss|shadowsocks|tuic|anytls|wireguard|wg|socks5?|https?)://[^\s"'<>]+`)
+	reDiagLink   = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|hy2|hysteria2|ss|shadowsocks|tuic|anytls|snell|wireguard|wg|socks5?|https?)://[^\s"'<>]+`)
 	reDiagUUID   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	reDiagSecret = regexp.MustCompile(`(?i)(token|secret|password|passwd|key|auth|bearer)([=:\s]+)[^\s,;'"&]+`)
+	reDiagSecret = regexp.MustCompile(`(?i)(token|secret|password|passwd|psk|userkey|enc_key|key|auth|bearer)([=:\s]+)[^\s,;'"&]+`)
 	reDiagIPv4   = regexp.MustCompile(`\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b`)
 )
 
@@ -1052,11 +1077,11 @@ func buildDiagReport(d *Daemon) string {
 		c.Enabled, c.Mode, d.coreUp.Load(), d.fallback.Load(), d.coreRestarts.Load())
 	w("- 内存概况：可用 %d MB · 内核 RSS %d MB · 守护进程 RSS %d MB · 软上限 %d MB\n",
 		memAvailableMB(), procRSS(d.corePid())/(1<<20), procRSS(os.Getpid())/(1<<20), coreMemLimitMB(c))
-	w("- 网关特性：核内直连=%v（%d 段，排除 %d 段）· 屏蔽QUIC=%v · BT防偷跑=%v · DoT/IPv6防护=%v · 局域网代理=%v(:%d) · 聚合订阅=%v\n",
-		c.KernelCNBypass == nil || *c.KernelCNBypass, len(loadCN4(c.RuleSets.Dir)), len(c.CNBypassExclude),
-		c.BlockQUIC, c.BypassBT, c.BlockDoT, c.LANProxy.Enabled, c.LANProxy.Port, c.SubShare.Enabled)
-	w("- DNS 配置：国内=%v · 国外=%v · 乐观缓存=%v · 持久化=%v · 缓存上限=%d · Hosts=%d 条\n",
-		c.DNS.CN, c.DNS.Foreign, c.dnsOptimistic(), c.dnsStore(), c.DNS.CacheCapacity, len(c.DNS.Hosts))
+	w("- 网关特性：核内直连=%v（%d 段，排除 %d 段，追加 %d 段）· IPv6防泄露=%v · DoT防护=%v · 异地组网避让=%v · 屏蔽QUIC=%v · BT防偷跑=%v · 局域网代理=%v(:%d) · 聚合订阅=%v · WebDAV=%v(自动=%v)\n",
+		c.KernelCNBypass == nil || *c.KernelCNBypass, len(loadCN4(c.RuleSets.Dir)), len(c.CNBypassExclude), len(c.CNBypassInclude),
+		c.blockIPv6Leak(), c.BlockDoT, c.BypassTailscale, c.BlockQUIC, c.BypassBT, c.LANProxy.Enabled, c.LANProxy.Port, c.SubShare.Enabled, c.WebDAV.URL != "", c.WebDAV.AutoDaily)
+	w("- DNS 配置：国内=%v · 国外=%v · 严格防泄露=%v · 乐观缓存=%v · 持久化=%v · 缓存上限=%d · Hosts=%d 条\n",
+		c.DNS.CN, c.DNS.Foreign, c.dnsStrictNoLeak(), c.dnsOptimistic(), c.dnsStore(), c.DNS.CacheCapacity, len(c.DNS.Hosts))
 
 	// 节点协议统计（不暴露服务器地址与密钥）
 	byType := map[string]int{}

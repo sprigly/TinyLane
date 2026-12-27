@@ -180,13 +180,17 @@ func TestM14GenFeaturesAndSingBoxCheck(t *testing.T) {
 		t.Fatalf("direct mode should omit chain forward_v6")
 	}
 
-	// 9. diagnoseRuleEx: Tailscale, cn_bypass_include, MAC-only match
+	// 9. diagnoseRuleEx: Tailscale, cn_bypass_include, cn_bypass_exclude > cn_bypass_include, MAC-only match
 	c.Mode = "rule"
+	c.CNBypassExclude = []string{"8.134.241.0/24"}
 	if _, out, _ := diagnoseRuleEx(c, "node.ts.net", nil, "", "", false); out != "direct" {
 		t.Fatalf("bypass_tailscale ts.net should route direct, got %s", out)
 	}
-	if _, out, _ := diagnoseRuleEx(c, "ecs.example.com", []string{"8.134.241.5"}, "", "", false); out != "direct" {
-		t.Fatalf("cn_bypass_include 8.134.241.5 should route direct, got %s", out)
+	if _, out, _ := diagnoseRuleEx(c, "ecs.example.com", []string{"8.134.10.5"}, "", "", false); out != "direct" {
+		t.Fatalf("cn_bypass_include 8.134.10.5 should route direct, got %s", out)
+	}
+	if _, out, _ := diagnoseRuleEx(c, "excl.example.com", []string{"8.134.241.5"}, "", "", false); out != "proxy" {
+		t.Fatalf("cn_bypass_exclude sub-prefix must win over cn_bypass_include (consistent with nft), got %s", out)
 	}
 	if _, out, _ := diagnoseRuleEx(c, "example.com", nil, "", "aa:bb:cc:dd:ee:01", false); out != "fast" {
 		t.Fatalf("MAC-pinned global device should route fast even with empty IP, got %s", out)
@@ -226,6 +230,16 @@ func TestM14SnellImportAndRoundtrip(t *testing.T) {
 		if str(back[0].Outbound, "psk") != str(n.Outbound, "psk") || num(back[0].Outbound, "version") != num(n.Outbound, "version") {
 			t.Fatalf("roundtrip mismatch: want %+v got %+v", n.Outbound, back[0].Outbound)
 		}
+	}
+	// Clash YAML SubShare export must preserve Snell v4 & v6
+	clashOut := string(exportNodesClashYAML([]Node{nodes[0], nodes[2]}))
+	if !strings.Contains(clashOut, "type: snell") || !strings.Contains(clashOut, "psk: psk4") || !strings.Contains(clashOut, "psk: psk6") || !strings.Contains(clashOut, "mode: unshaped") {
+		t.Fatalf("exportNodesClashYAML missing snell fields:\n%s", clashOut)
+	}
+	// Sanitized diagnostics must redact snell:// links and psk/enc_key secrets
+	redacted := sanitizeDiagText("err snell://my-psk@1.2.3.4:6160#s1 psk=abc123 enc_key=secretpass")
+	if strings.Contains(redacted, "my-psk") || strings.Contains(redacted, "abc123") || strings.Contains(redacted, "secretpass") {
+		t.Fatalf("sanitizeDiagText leaked snell/psk/enc_key: %s", redacted)
 	}
 }
 
@@ -324,8 +338,9 @@ func TestM14WebDAVCryptoAndClient(t *testing.T) {
 		t.Fatalf("invalid magic must fail decryption")
 	}
 
-	// Mock WebDAV server
+	// Mock WebDAV server (also verifies nested MKCOL parent/child creation)
 	var mu sync.Mutex
+	var mkcolPaths []string
 	store := map[string][]byte{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
@@ -337,6 +352,7 @@ func TestM14WebDAVCryptoAndClient(t *testing.T) {
 		defer mu.Unlock()
 		switch r.Method {
 		case "MKCOL":
+			mkcolPaths = append(mkcolPaths, r.URL.Path)
 			w.WriteHeader(http.StatusCreated)
 		case "PUT":
 			b, _ := io.ReadAll(r.Body)
@@ -374,7 +390,7 @@ func TestM14WebDAVCryptoAndClient(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := WebDAVConf{URL: srv.URL + "/dav", Username: "alice", Password: "app-pass", Dir: "tinylane-backup", Keep: 2}
+	cfg := WebDAVConf{URL: srv.URL + "/dav", Username: "alice", Password: "app-pass", Dir: "backups/tinylane", Keep: 2}
 	// Pre-seed two older backups so upload triggers auto-prune to Keep=2
 	store["tinylane-20260101-000001.tlbak"] = []byte("old1")
 	store["tinylane-20260102-000001.tlbak"] = []byte("old2")
@@ -383,6 +399,9 @@ func TestM14WebDAVCryptoAndClient(t *testing.T) {
 	it, err := webdavUpload(ctx, cfg, "backup-key-99", plain)
 	if err != nil {
 		t.Fatalf("webdavUpload failed: %v", err)
+	}
+	if len(mkcolPaths) < 2 || mkcolPaths[0] != "/dav/backups/" || mkcolPaths[1] != "/dav/backups/tinylane/" {
+		t.Fatalf("nested MKCOL order unexpected: %v", mkcolPaths)
 	}
 	items, err := webdavList(ctx, cfg)
 	if err != nil {
