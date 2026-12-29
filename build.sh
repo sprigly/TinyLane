@@ -2,7 +2,7 @@
 # 在沙盒编译 tinylane（linux/arm64|amd64|arm）。源码在 src/，同步进 sing-box 源码树后编译（版本见 SINGBOX_VERSION）。
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-SB_VER=${SB_VER:-$(tr -d ' \r\n' < "$HERE/SINGBOX_VERSION" 2>/dev/null || echo 1.14.11)}
+SB_VER=${SB_VER:-$(tr -d ' \r\n' < "$HERE/SINGBOX_VERSION" 2>/dev/null || echo 1.14.12)}
 # 可用环境变量覆盖：SB=sing-box 源码目录，SB_VER=内核版本号，GOBIN_DIR=Go 所在目录，GOMODCACHE=模块缓存（CI 里用默认值）
 SB=${SB:-/workspace/work/sbbuild/sing-box}
 [ -n "${GOBIN_DIR:-}" ] && export PATH=$GOBIN_DIR:$PATH

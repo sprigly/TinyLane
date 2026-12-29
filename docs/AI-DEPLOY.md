@@ -184,7 +184,7 @@ chmod 755 /usr/bin/tinylane
 /usr/bin/tinylane version
 ```
 
-> 预期输出：`tinylane <VER>, sing-box 1.14.11`
+> 预期输出：`tinylane <VER>, sing-box 1.14.12`
 
 ---
 

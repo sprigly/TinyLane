@@ -1,6 +1,6 @@
 package main
 
-// tinylane = 精简 sing-box 1.14.11 内核 + TinyLane 配置生成器。
+// tinylane = 精简 sing-box 1.14.12 内核 + TinyLane 配置生成器。
 //   tinylane run    -c config.json [-D workdir]
 //   tinylane check  -c config.json
 //   tinylane gen    [-i /etc/tinylane/tinylane.json] [-o /var/run/tinylane/config.json] [--nft F] [--env F]
@@ -30,7 +30,7 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
-var tlVersion = "0.7.0"
+var tlVersion = "0.7.1"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `tinylane %s (sing-box %s)

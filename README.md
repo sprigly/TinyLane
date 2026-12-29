@@ -9,7 +9,7 @@
 一款面向 **128–256 MB 内存 OpenWrt 路由器**、**单二进制交付**、**最小内存优先**的家庭透明代理与路由管理工具——将精简 sing-box 内核、守护进程、看门狗与 ~90 KB 中英双语移动端面板全部收进一个文件里。
 
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2?logo=openwrt&logoColor=white)](https://github.com/sprigly/tinylane/releases)
-[![sing-box 1.14.11](https://img.shields.io/badge/sing--box-1.14.11-F05138)](SINGBOX_VERSION)
+[![sing-box 1.14.12](https://img.shields.io/badge/sing--box-1.14.12-F05138)](SINGBOX_VERSION)
 [![Arch arm64 | amd64 | arm](https://img.shields.io/badge/Arch-arm64%20%7C%20amd64%20%7C%20arm-5856D6)](#三快速安装与构建)
 [![CI](https://img.shields.io/github/actions/workflow/status/sprigly/tinylane/ci.yml?branch=main&label=CI)](https://github.com/sprigly/tinylane/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-16A34A)](LICENSE)
@@ -115,7 +115,7 @@
    - 已登录 LuCI 时自动通过 `ubus session access` 完成单点登录，LuCI 退出后面板会话同步失效；独立访问时使用纯 Go 实现的 `crypt(3)` 直接校验 `/etc/shadow` 的 `root` 密码，无需维护第二套密码。
    - 全部写接口强制校验 `X-TL` 自定义头、`Origin` 同源检查、HttpOnly + `SameSite=Strict` Cookie 与每 IP + 全局双层登录限速。
 6. **可复现构建与 Ed25519 离线验签自更新**
-   - 发布版锁定 Go `1.27.4` 与 `sing-box v1.14.11`（版本统一定义于 [`SINGBOX_VERSION`](SINGBOX_VERSION)），提供 `linux/arm64`、`amd64`、`arm` 三架构官方预编译包，任何人都能编出逐字节一致的二进制；作者私钥仅在本地离线签名，不进仓库也不存 Actions Secret，CI 验签和哈希逐字节一致后才附到 Release。
+   - 发布版锁定 Go `1.27.4` 与 `sing-box v1.14.12`（版本统一定义于 [`SINGBOX_VERSION`](SINGBOX_VERSION)），提供 `linux/arm64`、`amd64`、`arm` 三架构官方预编译包，任何人都能编出逐字节一致的二进制；作者私钥仅在本地离线签名，不进仓库也不存 Actions Secret，CI 验签和哈希逐字节一致后才附到 Release。
    - 路由器一键更新先验签、算空间、备份旧版与配置、脱离 procd cgroup 替换重启（重启前暂存会话免重新登录），再执行 3 分钟 5 项自检，失败或换版中途断电均可自动补回旧版；面板「软件更新」同步展示内置内核版本并检测上游 `sing-box` 新版动态。
 
 ---
@@ -181,11 +181,11 @@ tinylane-safe-apply confirm  # 取消回滚并恢复开机自启
 
 ### 方式二：从源码本地编译与可复现构建
 
-编译需要 **Go 1.25+**（官方发布版固定使用 **Go 1.27.4**）与 **sing-box `v1.14.11`** 源码。编译标签：`with_quic,with_clash_api,with_gvisor,with_utls`。
+编译需要 **Go 1.25+**（官方发布版固定使用 **Go 1.27.4**）与 **sing-box `v1.14.12`** 源码。编译标签：`with_quic,with_clash_api,with_gvisor,with_utls`。
 
 ```sh
-# 1. 拉取 sing-box v1.14.11 源码
-git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+# 1. 拉取 sing-box v1.14.12 源码
+git clone --depth 1 --branch v1.14.12 https://github.com/SagerNet/sing-box.git /tmp/sing-box
 
 # 2. 编译 linux/arm64（x86_64 改 GOARCH=amd64，ARMv7 改 GOARCH=arm）
 SB=/tmp/sing-box OUT=out/tinylane-linux-arm64 GOARCH=arm64 sh build.sh
@@ -194,7 +194,7 @@ SB=/tmp/sing-box OUT=out/tinylane-linux-arm64 GOARCH=arm64 sh build.sh
 TL_BUILTIN_BYPASS=203.0.113.10/32,10.0.0.0/24 SB=/tmp/sing-box GOARCH=arm64 sh build.sh
 
 # 4. 可复现构建校验（对比仓库内离线签名清单 release-sigs/v<版本>/）
-V=0.7.0; mkdir -p dist
+V=0.7.1; mkdir -p dist
 TL_RELEASE=1 SB=/tmp/sing-box OUT=dist/tinylane-$V-linux-arm64 GOARCH=arm64 sh build.sh
 gzip -9 -n -k dist/tinylane-$V-linux-arm64
 (cd dist && sha256sum tinylane-* | diff - ../release-sigs/v$V/SHA256SUMS-arm64.txt && echo 一致)
@@ -262,7 +262,7 @@ flowchart TD
     LAN --> ACCT["nftables（table inet tinylane_acct · 纯流量计数）"]
 
     NFT -->|"国内 IP (@cn4) / 运维绕过 / 访客 / IPv6"| DIRECT["Linux 内核直连转发（不经代理内核）"]
-    NFT -->|"其余 TCP / UDP 流量（TProxy :7893）"| CORE["tinylane run（精简 sing-box 1.14.11 内核 · OOM -800）"]
+    NFT -->|"其余 TCP / UDP 流量（TProxy :7893）"| CORE["tinylane run（精简 sing-box 1.14.12 内核 · OOM -800）"]
 
     DNS["dnsmasq（LAN DNS）"] -->|"上游 127.0.0.1#1053"| CORE
     CORE -->|"只读 DNS 应答旁路（rdns.sock）"| DAEMON["tinylane daemon（守护进程 · OOM -500）"]
