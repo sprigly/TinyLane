@@ -44,6 +44,17 @@ jobs:
               sys.exit(1)
           cur_t = tuple(int(x) for x in m_cur.groups())
 
+          # 同时参考 origin/main 的 SINGBOX_VERSION，避免热修复直发 main 后 develop 尚未同步时误报重复 Issue
+          r_main = run(["git", "show", "origin/main:SINGBOX_VERSION"], check=False)
+          if r_main.returncode == 0:
+              mv = r_main.stdout.strip().lstrip("v")
+              mm = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', mv)
+              if mm:
+                  mt = tuple(int(x) for x in mm.groups())
+                  if mt > cur_t:
+                      print(f"提示：origin/main 已升至 v{mv}（develop 为 v{cur}），按最高版本 v{mv} 判定")
+                      cur, cur_t = mv, mt
+
           rel = json.loads(run(["gh", "api", "repos/SagerNet/sing-box/releases/latest"]).stdout)
           tag = (rel.get("tag_name") or "").strip()
           latest = tag.lstrip("v")
