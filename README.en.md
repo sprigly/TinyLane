@@ -9,7 +9,7 @@
 A **single-binary**, **minimal-RAM-first** transparent proxy and router manager built for **128–256 MB OpenWrt routers** — bundling a trimmed sing-box core, supervisor daemon, failover watchdog, and an ~90 KB bilingual (EN/ZH) mobile web panel in one executable.
 
 [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-00B5E2?logo=openwrt&logoColor=white)](https://github.com/sprigly/tinylane/releases)
-[![sing-box 1.14.12](https://img.shields.io/badge/sing--box-1.14.12-F05138)](SINGBOX_VERSION)
+[![sing-box 1.14.13](https://img.shields.io/badge/sing--box-1.14.13-F05138)](SINGBOX_VERSION)
 [![Arch arm64 | amd64 | arm](https://img.shields.io/badge/Arch-arm64%20%7C%20amd64%20%7C%20arm-5856D6)](#3-installation--building-from-source)
 [![CI](https://img.shields.io/github/actions/workflow/status/sprigly/tinylane/ci.yml?branch=main&label=CI)](https://github.com/sprigly/tinylane/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-16A34A)](LICENSE)
@@ -115,7 +115,7 @@ Running whole-home transparent proxying on a 128–256 MB OpenWrt router almost 
    - Supports automatic LuCI SSO verified against `ubus session access` (automatically expiring when LuCI logs out), plus fallback login directly verifying the router's `/etc/shadow` `root` password via pure-Go `crypt(3)`.
    - All mutating endpoints enforce `X-TL` headers, same-origin `Origin` checks, HttpOnly + `SameSite=Strict` cookies, and per-IP + global login rate limits.
 6. **Reproducible Builds & Signed Self-Checking OTA**
-   - Official builds pin Go `1.27.4` and `sing-box v1.14.12` (tracked in [`SINGBOX_VERSION`](SINGBOX_VERSION)) across **`linux/arm64`, `amd64`, and `arm`** for byte-identical verification. Signing keys stay offline on the author's machine — never in GitHub or Actions Secrets — and CI refuses to upload unless hashes match the pre-signed manifest.
+   - Official builds pin Go `1.27.4` and `sing-box v1.14.13` (tracked in [`SINGBOX_VERSION`](SINGBOX_VERSION)) across **`linux/arm64`, `amd64`, and `arm`** for byte-identical verification. Signing keys stay offline on the author's machine — never in GitHub or Actions Secrets — and CI refuses to upload unless hashes match the pre-signed manifest.
    - One-tap updates verify signatures, check RAM/flash budgets, back up the old binary & config, swap via a detached helper outside procd's cgroup (preserving panel sessions across restart), and auto-rollback if the 3-minute self-check fails or power is lost mid-swap; the panel also displays the embedded core version and checks upstream `sing-box` releases.
 
 ---
@@ -181,11 +181,11 @@ tinylane-safe-apply confirm  # cancels rollback and restores autostart
 
 ### Option 2: Build from Source & Verify Reproducibility
 
-Requires **Go 1.25+** (official releases pin **Go 1.27.4**) and **sing-box `v1.14.12`** source. Build tags: `with_quic,with_clash_api,with_gvisor,with_utls`.
+Requires **Go 1.25+** (official releases pin **Go 1.27.4**) and **sing-box `v1.14.13`** source. Build tags: `with_quic,with_clash_api,with_gvisor,with_utls`.
 
 ```sh
-# 1. Clone sing-box v1.14.12 source
-git clone --depth 1 --branch v1.14.12 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+# 1. Clone sing-box v1.14.13 source
+git clone --depth 1 --branch v1.14.13 https://github.com/SagerNet/sing-box.git /tmp/sing-box
 
 # 2. Build for linux/arm64 (use GOARCH=amd64 or GOARCH=arm for other targets)
 SB=/tmp/sing-box OUT=out/tinylane-linux-arm64 GOARCH=arm64 sh build.sh
@@ -194,7 +194,7 @@ SB=/tmp/sing-box OUT=out/tinylane-linux-arm64 GOARCH=arm64 sh build.sh
 TL_BUILTIN_BYPASS=203.0.113.10/32,10.0.0.0/24 SB=/tmp/sing-box GOARCH=arm64 sh build.sh
 
 # 4. Verify byte-identical reproducible build against release-sigs/v<ver>/
-V=0.7.1; mkdir -p dist
+V=0.7.2; mkdir -p dist
 TL_RELEASE=1 SB=/tmp/sing-box OUT=dist/tinylane-$V-linux-arm64 GOARCH=arm64 sh build.sh
 gzip -9 -n -k dist/tinylane-$V-linux-arm64
 (cd dist && sha256sum tinylane-* | diff - ../release-sigs/v$V/SHA256SUMS-arm64.txt && echo identical)
@@ -262,7 +262,7 @@ flowchart TD
     LAN --> ACCT["nftables (table inet tinylane_acct · traffic accounting)"]
 
     NFT -->|"China IPs (@cn4) / Mgmt Bypass / Guests / IPv6"| DIRECT["Linux Kernel Direct Forward (bypasses core)"]
-    NFT -->|"Remaining TCP / UDP (TProxy :7893)"| CORE["tinylane run (trimmed sing-box 1.14.12 · OOM -800)"]
+    NFT -->|"Remaining TCP / UDP (TProxy :7893)"| CORE["tinylane run (trimmed sing-box 1.14.13 · OOM -800)"]
 
     DNS["dnsmasq (LAN DNS)"] -->|"upstream 127.0.0.1#1053"| CORE
     CORE -->|"read-only DNS answer tap (rdns.sock)"| DAEMON["tinylane daemon (supervisor · OOM -500)"]
