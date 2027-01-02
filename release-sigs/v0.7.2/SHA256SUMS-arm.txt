@@ -1,0 +1,2 @@
+a18efc74ffab1a0b3e673ecee17286d7e5f2254ecbbbf43e90ff537dfe86b434  tinylane-0.7.2-linux-arm
+5428f815dc1945ca8194f3c3cc5aa7d28606731f6f3509fa0ba7a5ca50b2293f  tinylane-0.7.2-linux-arm.gz
